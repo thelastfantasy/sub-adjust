@@ -13,4 +13,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN rustup component add rustfmt clippy
 
+# Linux 打包工具（与 release workflow 一致）
+RUN apt-get update && apt-get install -y --no-install-recommends patchelf dpkg-dev file \
+    && rm -rf /var/lib/apt/lists/* \
+    && cargo install cargo-deb --locked \
+    && curl -fsSL -o /usr/local/bin/appimagetool \
+        https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+    && chmod +x /usr/local/bin/appimagetool
+
 WORKDIR /work

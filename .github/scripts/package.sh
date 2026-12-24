@@ -1,45 +1,110 @@
 #!/usr/bin/env bash
-# 打包 release 产物：package.sh <rust-target> <version>
-# 输出 dist/sub-adjust_<version>_<平台>.(zip|tar.gz)
+# 打包发布产物：package.sh <target> <version>
+#
+#   x86_64-pc-windows-msvc     → dist/sub-adjust_<v>_windows-x64.zip
+#   universal-apple-darwin     → dist/sub-adjust_<v>_macos-universal.dmg（arm64 + x86_64）
+#   *-apple-darwin             → dist/sub-adjust_<v>_macos-<arch>.dmg
+#   x86_64-unknown-linux-gnu   → dist/ 下的 .tar.gz、.AppImage、.deb
+#
+# 需先以对应 target 构建（universal 需同时构建 aarch64 与 x86_64）。
+# PROFILE 环境变量选择构建配置，默认 release（CI 中可用 debug 快速验证打包流程）。
 set -euo pipefail
 target=$1
 version=$2
-bin_dir="target/$target/release"
+profile=${PROFILE:-release}
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
 stage=$(mktemp -d)
 mkdir -p dist
 
+bin_dir() { echo "target/$1/$profile"; }
 common_files=(README.md LICENSE sub_adjust.lua)
 
+package_windows() {
+    local name="sub-adjust_${version}_windows-x64" dir
+    dir=$(bin_dir "$target")
+    mkdir "$stage/$name"
+    cp "$dir/sub-adjust.exe" "${common_files[@]}" "$stage/$name/"
+    # 控制台版改名为 .com：终端中输入 sub-adjust 时优先运行它（PATHEXT 中 .COM 在 .EXE 之前）
+    cp "$dir/sub-adjust-cli.exe" "$stage/$name/sub-adjust.com"
+    (cd "$stage" && 7z a -tzip "$root/dist/$name.zip" "$name" >/dev/null)
+}
+
+package_macos() {
+    local arch_label app bin
+    if [ "$target" = universal-apple-darwin ]; then
+        arch_label=universal
+    else
+        arch_label=${target%%-*}
+        [ "$arch_label" = aarch64 ] && arch_label=arm64
+    fi
+    local name="sub-adjust_${version}_macos-$arch_label"
+    app="$stage/dmg/sub-adjust.app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+
+    bin="$app/Contents/MacOS/sub-adjust"
+    if [ "$target" = universal-apple-darwin ]; then
+        lipo -create -output "$bin" \
+            "$(bin_dir aarch64-apple-darwin)/sub-adjust" \
+            "$(bin_dir x86_64-apple-darwin)/sub-adjust"
+    else
+        cp "$(bin_dir "$target")/sub-adjust" "$bin"
+    fi
+    lipo -info "$bin"
+    cp assets/icon.icns "$app/Contents/Resources/sub-adjust.icns"
+    sed "s/@VERSION@/${version#v}/g" .github/scripts/Info.plist >"$app/Contents/Info.plist"
+
+    # 签名必须是修改 .app 的最后一步，之后任何改动都会让签名失效（打开时提示"已损坏"）。
+    # 没有 Apple 开发者证书，使用 ad-hoc 签名；Apple Silicon 上未签名的程序无法运行。
+    codesign --force --deep --sign - "$app"
+    codesign --verify --deep --strict --verbose=2 "$app"
+
+    # dmg：.app + 指向 /Applications 的快捷方式，打开后拖拽安装
+    ln -s /Applications "$stage/dmg/Applications"
+    hdiutil create -volname "sub-adjust" -srcfolder "$stage/dmg" -ov -format UDZO "dist/$name.dmg"
+    hdiutil verify "dist/$name.dmg"
+}
+
+package_linux() {
+    local dir name
+    dir=$(bin_dir "$target")
+    name="sub-adjust_${version}_linux-x64"
+
+    # tar.gz：解压即用
+    mkdir "$stage/$name"
+    cp "$dir/sub-adjust" "${common_files[@]}" assets/linux/sub-adjust.desktop "$stage/$name/"
+    cp assets/linux/sub-adjust-256.png "$stage/$name/sub-adjust.png"
+    tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
+
+    # AppImage：单文件，双击运行。显卡驱动 / Vulkan / 字体使用系统自带的，
+    # 只打包可能缺失的 xkbcommon 相关库，并用 rpath 指向 AppImage 内的 usr/lib。
+    local appdir="$stage/AppDir"
+    mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" \
+        "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
+    cp "$dir/sub-adjust" "$appdir/usr/bin/"
+    patchelf --set-rpath '$ORIGIN/../lib' "$appdir/usr/bin/sub-adjust"
+    for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+        cp -L "$(ldconfig -p | awk -v l="$lib" '$1 == l && /x86-64/ { print $NF; exit }')" "$appdir/usr/lib/"
+    done
+    cp assets/linux/sub-adjust.desktop "$appdir/usr/share/applications/"
+    cp assets/linux/sub-adjust-256.png "$appdir/usr/share/icons/hicolor/256x256/apps/sub-adjust.png"
+    cp assets/linux/sub-adjust.desktop "$appdir/"
+    cp assets/linux/sub-adjust-256.png "$appdir/sub-adjust.png"
+    ln -s usr/bin/sub-adjust "$appdir/AppRun"
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "${APPIMAGETOOL:-appimagetool}" --no-appstream \
+        "$appdir" "dist/sub-adjust_${version}_linux-x86_64.AppImage"
+
+    # deb：Debian / Ubuntu 安装包
+    local deb_args=(-p sub-adjust --no-build --target "$target" --output "dist/sub-adjust_${version}_linux-amd64.deb")
+    [ "$profile" = release ] || deb_args+=(--profile "$([ "$profile" = debug ] && echo dev || echo "$profile")")
+    cargo deb "${deb_args[@]}"
+    dpkg-deb --info "dist/sub-adjust_${version}_linux-amd64.deb" | sed -n '/Package:/,/Description:/p'
+}
+
 case "$target" in
-    *windows*)
-        name="sub-adjust_${version}_windows-x64"
-        mkdir "$stage/$name"
-        cp "$bin_dir/sub-adjust.exe" "${common_files[@]}" "$stage/$name/"
-        # 控制台版改名为 .com：终端中输入 sub-adjust 时优先运行它（PATHEXT 中 .COM 在 .EXE 之前）
-        cp "$bin_dir/sub-adjust-cli.exe" "$stage/$name/sub-adjust.com"
-        (cd "$stage" && 7z a -tzip "$OLDPWD/dist/$name.zip" "$name" >/dev/null)
-        ;;
-    *apple-darwin*)
-        arch=${target%%-*}
-        [ "$arch" = aarch64 ] && arch=arm64
-        name="sub-adjust_${version}_macos-$arch"
-        app="$stage/$name/sub-adjust.app"
-        mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-        cp "$bin_dir/sub-adjust" "$app/Contents/MacOS/"
-        cp assets/icon.icns "$app/Contents/Resources/sub-adjust.icns"
-        sed "s/@VERSION@/${version#v}/g" .github/scripts/Info.plist >"$app/Contents/Info.plist"
-        # 无开发者证书时做 ad-hoc 签名，Apple Silicon 上未签名的程序无法运行
-        codesign --force --deep --sign - "$app"
-        cp "${common_files[@]}" "$stage/$name/"
-        (cd "$stage" && ditto -c -k --keepParent "$name" "$OLDPWD/dist/$name.zip")
-        ;;
-    *linux*)
-        name="sub-adjust_${version}_linux-x64"
-        mkdir "$stage/$name"
-        cp "$bin_dir/sub-adjust" "${common_files[@]}" "$stage/$name/"
-        cp assets/icon.png "$stage/$name/sub-adjust.png"
-        tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
-        ;;
+    *windows*) package_windows ;;
+    *apple-darwin) package_macos ;;
+    *linux*) package_linux ;;
     *)
         echo "unknown target $target" >&2
         exit 1

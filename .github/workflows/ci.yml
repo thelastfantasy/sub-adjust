@@ -67,6 +67,7 @@ jobs:
           sub-adjust --offset 1 missing.srt
           if not errorlevel 1 exit /b 1
           echo console smoke test ok
+          exit /b 0
       - name: Build (cross)
         if: ${{ matrix.check_only }}
         run: cargo build --workspace --target ${{ matrix.target }}

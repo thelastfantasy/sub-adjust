@@ -5,6 +5,7 @@
 mod adjust;
 mod convert;
 mod fps;
+mod workdir;
 
 use std::path::{Path, PathBuf};
 
@@ -112,7 +113,7 @@ struct MainView {
 
 impl MainView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let dir = initial_dir();
+        let dir = workdir::initial_dir();
         Self {
             page: Page::Adjust,
             adjust: cx.new(|cx| adjust::AdjustPage::new(dir.clone(), window, cx)),
@@ -367,27 +368,6 @@ fn dir_section(
     )
 }
 
-/// 默认工作目录：当前目录；若为根目录（如 macOS 从 Finder 启动），改用程序所在目录，
-/// 位于 `.app` 包内时取 `.app` 所在的目录。
-fn initial_dir() -> PathBuf {
-    if let Ok(dir) = std::env::current_dir()
-        && dir.parent().is_some()
-    {
-        return dir;
-    }
-    let Some(exe_dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-    else {
-        return PathBuf::from(".");
-    };
-    exe_dir
-        .ancestors()
-        .find(|p| p.extension().is_some_and(|e| e == "app"))
-        .and_then(Path::parent)
-        .map_or(exe_dir.clone(), Path::to_path_buf)
-}
-
 /// 弹出目录选择框，选中后回调。
 fn pick_dir<V: 'static>(cx: &mut Context<V>, on_pick: impl FnOnce(&mut V, PathBuf, &mut Context<V>) + 'static) {
     let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -400,6 +380,7 @@ fn pick_dir<V: 'static>(cx: &mut Context<V>, on_pick: impl FnOnce(&mut V, PathBu
         if let Ok(Ok(Some(mut paths))) = rx.await
             && let Some(dir) = paths.pop()
         {
+            workdir::save_last_dir(&dir);
             let _ = this.update(cx, |this, cx| on_pick(this, dir, cx));
         }
     })

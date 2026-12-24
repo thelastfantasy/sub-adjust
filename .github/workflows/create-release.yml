@@ -96,71 +96,11 @@ jobs:
   build:
     needs: validate_and_tag
     if: ${{ needs.validate_and_tag.outputs.version != '' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
-          # 较旧的 Ubuntu 构建，产物可在更多发行版（glibc 2.35+）上运行
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-    runs-on: ${{ matrix.os }}
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-      # 配置了 SIGNPATH_API_TOKEN 才对 Windows 产物签名，否则发布未签名版本
-      SIGNPATH_ENABLED: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: .github/scripts/install-linux-deps.sh
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-      - run: cargo build --release --locked -p sub-adjust --target ${{ matrix.target }}
-
-      # ---- Windows 代码签名（SignPath Foundation，见 .signpath/README.md）----
-      - name: Upload unsigned executables
-        id: upload-unsigned
-        if: runner.os == 'Windows' && env.SIGNPATH_ENABLED == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: unsigned-${{ matrix.target }}
-          path: |
-            target/${{ matrix.target }}/release/sub-adjust.exe
-            target/${{ matrix.target }}/release/sub-adjust-cli.exe
-      - name: Sign executables
-        if: runner.os == 'Windows' && env.SIGNPATH_ENABLED == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'sub-adjust' }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
-          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          # 开源签名需要人工审批，留足时间
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signed
-      - name: Use signed executables
-        if: runner.os == 'Windows' && env.SIGNPATH_ENABLED == 'true'
-        shell: bash
-        run: cp -f signed/sub-adjust.exe signed/sub-adjust-cli.exe target/${{ matrix.target }}/release/
-
-      - run: .github/scripts/package.sh ${{ matrix.target }} ${{ needs.validate_and_tag.outputs.version }}
-        shell: bash
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dist-${{ matrix.target }}
-          path: dist/*
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.validate_and_tag.outputs.version }}
+      sign: true
+    secrets: inherit
 
   release:
     needs: [validate_and_tag, build]

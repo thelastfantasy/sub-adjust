@@ -2,24 +2,45 @@
 
 字幕时间轴批量调整 & SRT 转 ASS & 帧率转换工具。纯 Rust 实现，界面基于 [GPUI](https://www.gpui.rs/) / [gpui-kit](https://gpui-kit.com)，支持 Windows、macOS（Intel / Apple Silicon）、Linux。
 
-功能没 sushi 强大，但是主打一个轻巧、快速、简单：程序放到哪就自动针对该目录下的字幕文件进行操作，省去了挑选文件的步骤（也可以在界面里更改目录）。
+功能没 sushi 强大，但是主打一个轻巧、快速、简单：程序放到哪就自动针对该目录下的字幕文件进行操作，省去了挑选文件的步骤（也可以在界面里更改目录，规则见[默认目录](#默认目录)）。
 
 支持 SRT、ASS、SSA。读入时自动识别编码（UTF-8 / UTF-16 / GBK / Big5 等），写回时保持原文件的编码、BOM 和换行风格。
 
 # 下载
 
-到 [Releases](https://github.com/thelastfantasy/sub-adjust/releases) 下载对应平台的压缩包：
+到 [Releases](https://github.com/thelastfantasy/sub-adjust/releases) 下载对应平台的文件：
 
-| 平台 | 文件 |
-| --- | --- |
-| Windows x64 | `sub-adjust_vX.Y.Z_windows-x64.zip` |
-| macOS Apple Silicon | `sub-adjust_vX.Y.Z_macos-arm64.zip` |
-| macOS Intel | `sub-adjust_vX.Y.Z_macos-x86_64.zip` |
-| Linux x64 | `sub-adjust_vX.Y.Z_linux-x64.tar.gz` |
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| Windows x64 | `sub-adjust_vX.Y.Z_windows-x64.zip` | 解压即用 |
+| macOS（Apple Silicon / Intel 通用） | `sub-adjust_vX.Y.Z_macos-universal.dmg` | 打开后把 `sub-adjust.app` 拖到「应用程序」 |
+| Linux x64 | `sub-adjust_vX.Y.Z_linux-x86_64.AppImage` | 单文件，`chmod +x` 后双击运行 |
+| Linux x64（Debian / Ubuntu） | `sub-adjust_vX.Y.Z_linux-amd64.deb` | `sudo apt install ./sub-adjust_*.deb`，带菜单项与图标 |
+| Linux x64 | `sub-adjust_vX.Y.Z_linux-x64.tar.gz` | 解压即用 |
 
-Windows 包中有两个程序：双击 `sub-adjust.exe` 打开图形界面（不会出现控制台窗口）；在 cmd / PowerShell 中输入 `sub-adjust ...` 时会自动运行同目录的 `sub-adjust.com`（命令行版），终端会正常等待并显示输出。建议把解压目录加入 `PATH`。
+## Windows
 
-macOS 版本没有经过 Apple 公证，首次打开时请在 Finder 中右键 `sub-adjust.app` → 打开，或执行 `xattr -dr com.apple.quarantine sub-adjust.app`。
+包中有两个程序：双击 `sub-adjust.exe` 打开图形界面（不会出现控制台窗口）；在 cmd / PowerShell 中输入 `sub-adjust ...` 时会自动运行同目录的 `sub-adjust.com`（命令行版），终端会正常等待并显示输出，退出码、管道、重定向都可正常使用。建议把解压目录加入 `PATH`。
+
+## macOS
+
+程序没有经过 Apple 公证（需要付费开发者账号），首次打开时系统会提示「无法验证是否包含恶意软件」。放行一次后即可正常使用（每次更新版本后需重新放行），任选一种方法：
+
+- **macOS 15 及以后**：打开「系统设置 → 隐私与安全性」，在页面底部找到 sub-adjust 的提示，点击「仍要打开」并确认；
+- **macOS 14 及以前**：在 Finder 中按住 Control 点按 `sub-adjust.app`，选择「打开」，再在弹窗中点击「打开」；
+- **终端**：`xattr -dr com.apple.quarantine /Applications/sub-adjust.app`
+
+## Linux
+
+依赖系统的 Vulkan 驱动（大多数发行版默认已安装 Mesa）。AppImage 在部分较新的发行版上需要安装 `libfuse2`（或以 `--appimage-extract-and-run` 参数运行）。
+
+## 默认目录
+
+程序启动时会自动选择要处理的目录，也可以在界面中随时更改：
+
+- 在终端中启动，或在 Windows 上双击 exe：当前目录（即程序所在目录）；
+- 放在普通文件夹中的 macOS `.app`、Linux AppImage：程序所在的文件夹；
+- 安装到「应用程序」、通过 deb 安装等：上次选择的目录，首次使用时为「下载」文件夹（Linux 为主目录）。
 
 # 功能
 

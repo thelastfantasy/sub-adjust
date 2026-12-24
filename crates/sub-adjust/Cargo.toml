@@ -31,3 +31,19 @@ winresource = "0.1"
 # 开启 gpui-kit driver：通过 GPUI_KIT_DRIVER=stdin 在程序内点击、截图，用于远程/无桌面环境预览界面。
 # 仅在 debug 构建中生效，release 构建会忽略。
 preview = ["gpui-kit/driver"]
+
+# Debian/Ubuntu 安装包（cargo-deb），由 .github/scripts/package.sh 调用
+[package.metadata.deb]
+maintainer = "thelastfantasy <thelastfantasy@users.noreply.github.com>"
+copyright = "thelastfantasy"
+section = "video"
+extended-description = "字幕时间轴批量调整、SRT 转 ASS、帧率转换工具，支持 SRT / ASS / SSA。"
+# $auto 为直接链接的库；Vulkan 与 fontconfig 在运行时加载，需单独声明
+depends = "$auto, libvulkan1, libfontconfig1"
+recommends = "mesa-vulkan-drivers"
+assets = [
+    ["target/release/sub-adjust", "usr/bin/", "755"],
+    ["../../assets/linux/sub-adjust.desktop", "usr/share/applications/", "644"],
+    ["../../assets/linux/sub-adjust-256.png", "usr/share/icons/hicolor/256x256/apps/sub-adjust.png", "644"],
+    ["../../README.md", "usr/share/doc/sub-adjust/README.md", "644"],
+]
