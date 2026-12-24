@@ -99,9 +99,14 @@ crates/
 
 `subtitle-core` 中的核心抽象：
 
-- `Event` / `Document`：一条字幕 / 一个字幕文件的能力（时间、文本、图层、样式……），SRT 与 ASS/SSA 各自实现，算法只针对 trait 编写一次；
+- `Event` / `Document`：一条字幕 / 一个字幕文件，SRT 与 ASS/SSA 各自实现，算法只针对 trait 编写一次。提供类似 DOM 的完整增删查改：
+  - 增：`new_event`（按文件格式构造）、`insert`、`push`
+  - 删：`remove`、`remove_where`、`clear`
+  - 查：`len`、`event(i)`、`find`、`select`（及 `_mut` 版本）、`position(s)`；属性 `start` / `end` / `text` / `layer` / `style` / `actor` / `effect` / `field`
+  - 改：`set_*` 系列（格式不支持或值不合法时返回 `false`）、`shift` / `retime`、`sort_by_time`，SRT 另有 `renumber`
+  - 字幕以外的内容（ASS 的其他行、SRT 的杂行）在增删、排序时保持原位；`Subtitle` 提供同样的操作且无需区分格式；
 - `Transform`：时间点映射（`Shift` 平移、`Rescale` 帧率换算），可用 `then` 组合；
-- `Filter`：选择要处理的字幕（`layers`、`styles`、`not_comment`），可用 `and` / `or` / `not` 组合，闭包也可直接使用；
+- `Filter`：选择要处理的字幕（`layers`、`styles`、`actors`、`not_comment`、`time_range`、`active_at`、`text_contains`），可用 `and` / `or` / `not` 组合，闭包也可直接使用。例如 Default 样式的第 4 句对白：`sub.select(&styles(["Default"]).and(not_comment())).nth(3)`；
 - `RichText`：与格式无关的字幕文本（文字、换行、样式标签），SRT 与 ASS 各自负责解析与输出；
 - `Converter`：基于以上抽象的格式转换（`ToAss`、`ToSrt`）。
 

@@ -5,6 +5,7 @@
 //!
 //! 对于不支持图层或样式的格式（如 SRT），[`layers`] 与 [`styles`] 不做限制。
 
+use crate::Timestamp;
 use crate::event::Event;
 
 pub trait Filter {
@@ -112,6 +113,67 @@ impl Filter for Styles {
 
 pub fn styles<S: Into<String>>(names: impl IntoIterator<Item = S>) -> Styles {
     Styles(names.into_iter().map(Into::into).collect())
+}
+
+/// 说话人在列表中（不区分大小写）；列表为空时匹配所有。不支持说话人的格式不做限制。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Actors(pub Vec<String>);
+
+impl Filter for Actors {
+    fn matches(&self, e: &dyn Event) -> bool {
+        self.0.is_empty()
+            || e.actor()
+                .is_none_or(|a| self.0.iter().any(|w| w.eq_ignore_ascii_case(a)))
+    }
+}
+
+pub fn actors<S: Into<String>>(names: impl IntoIterator<Item = S>) -> Actors {
+    Actors(names.into_iter().map(Into::into).collect())
+}
+
+/// 显示时段与 `[start, end)` 有重叠。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeRange {
+    pub start: Timestamp,
+    pub end: Timestamp,
+}
+
+impl Filter for TimeRange {
+    fn matches(&self, e: &dyn Event) -> bool {
+        e.start() < self.end && e.end() > self.start
+    }
+}
+
+pub fn time_range(start: Timestamp, end: Timestamp) -> TimeRange {
+    TimeRange { start, end }
+}
+
+/// 在时间点 `t` 正在显示（`start <= t < end`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveAt(pub Timestamp);
+
+impl Filter for ActiveAt {
+    fn matches(&self, e: &dyn Event) -> bool {
+        e.start() <= self.0 && self.0 < e.end()
+    }
+}
+
+pub fn active_at(t: Timestamp) -> ActiveAt {
+    ActiveAt(t)
+}
+
+/// 纯文本（去掉标签后）包含指定内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextContains(pub String);
+
+impl Filter for TextContains {
+    fn matches(&self, e: &dyn Event) -> bool {
+        e.text().plain().contains(&self.0)
+    }
+}
+
+pub fn text_contains(s: impl Into<String>) -> TextContains {
+    TextContains(s.into())
 }
 
 /// 不是注释。

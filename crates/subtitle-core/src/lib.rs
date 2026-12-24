@@ -65,7 +65,19 @@ impl Format {
     }
 }
 
+/// 把对 [`Subtitle`] 的调用分派到具体格式的文档。
+macro_rules! dispatch {
+    ($self:expr, $doc:ident => $body:expr) => {
+        match $self {
+            Subtitle::Srt($doc) => $body,
+            Subtitle::Ass($doc) => $body,
+        }
+    };
+}
+
 /// 任意受支持格式的字幕文档，按扩展名分派到具体的 [`Document`] 实现。
+///
+/// 提供与 [`Document`] 对应的完整增删查改操作，调用方无需区分具体格式。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subtitle {
     Srt(SrtDocument),
@@ -148,6 +160,84 @@ impl Subtitle {
             Self::Srt(d) => Box::new(d.select_mut(filter).map(|e| e as &mut dyn Event)),
             Self::Ass(d) => Box::new(d.select_mut(filter).map(|e| e as &mut dyn Event)),
         }
+    }
+
+    // ---- 增 ----
+
+    /// 按本文档的格式新建一条字幕，插入到第 `index` 条之前（`index` 不小于条数时追加到最后），
+    /// 返回插入的字幕以便继续设置属性。
+    pub fn insert_new(&mut self, index: usize, start: Timestamp, end: Timestamp, text: &RichText) -> &mut dyn Event {
+        let at = index.min(self.len());
+        dispatch!(self, d => {
+            let event = d.new_event(start, end, text);
+            d.insert(at, event);
+            d.event_mut(at).expect("刚刚插入") as &mut dyn Event
+        })
+    }
+
+    /// 按本文档的格式新建一条字幕并追加到最后。
+    pub fn push_new(&mut self, start: Timestamp, end: Timestamp, text: &RichText) -> &mut dyn Event {
+        let len = self.len();
+        self.insert_new(len, start, end, text)
+    }
+
+    // ---- 删 ----
+
+    /// 删除第 `index` 条字幕，返回是否存在。
+    pub fn remove(&mut self, index: usize) -> bool {
+        dispatch!(self, d => d.remove(index).is_some())
+    }
+
+    /// 删除符合 `filter` 的字幕，返回删除的条数。
+    pub fn remove_where(&mut self, filter: &dyn Filter) -> usize {
+        dispatch!(self, d => d.remove_where(filter))
+    }
+
+    /// 删除全部字幕（保留文件头、样式等其他内容），返回删除的条数。
+    pub fn clear(&mut self) -> usize {
+        dispatch!(self, d => d.clear())
+    }
+
+    // ---- 查 ----
+
+    pub fn len(&self) -> usize {
+        dispatch!(self, d => d.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 第 `index` 条字幕。
+    pub fn event(&self, index: usize) -> Option<&dyn Event> {
+        dispatch!(self, d => d.event(index).map(|e| e as &dyn Event))
+    }
+
+    /// 第一条符合 `filter` 的字幕。
+    pub fn find(&self, filter: &dyn Filter) -> Option<&dyn Event> {
+        dispatch!(self, d => d.find(filter).map(|e| e as &dyn Event))
+    }
+
+    /// 第一条符合 `filter` 的字幕（可修改）。
+    pub fn find_mut(&mut self, filter: &dyn Filter) -> Option<&mut dyn Event> {
+        dispatch!(self, d => d.find_mut(filter).map(|e| e as &mut dyn Event))
+    }
+
+    /// 第一条符合 `filter` 的字幕的序号。
+    pub fn position(&self, filter: &dyn Filter) -> Option<usize> {
+        dispatch!(self, d => d.position(filter))
+    }
+
+    /// 所有符合 `filter` 的字幕的序号。
+    pub fn positions(&self, filter: &dyn Filter) -> Vec<usize> {
+        dispatch!(self, d => d.positions(filter))
+    }
+
+    // ---- 改 ----
+
+    /// 按开始时间（相同时按结束时间）稳定排序。
+    pub fn sort_by_time(&mut self) {
+        dispatch!(self, d => d.sort_by_time())
     }
 
     /// 对符合 `filter` 的字幕应用 `transform`，返回调整的条数。

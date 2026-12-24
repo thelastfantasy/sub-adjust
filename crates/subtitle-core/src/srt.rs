@@ -1,5 +1,6 @@
 use crate::encoding::{self as text, TextFormat};
-use crate::event::{Document, Event};
+use crate::event::{Document, Event, sort_slots};
+use crate::filter::Filter;
 use crate::markup::RichText;
 use crate::{Error, Timestamp};
 
@@ -142,8 +143,72 @@ impl SrtDocument {
     }
 }
 
+impl SrtDocument {
+    /// 各条字幕所在的块位置。
+    fn cue_slots(&self) -> Vec<usize> {
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| matches!(b, Block::Cue(_)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// 按顺序重新编号为 1、2、3……（增删、排序后可调用）。
+    pub fn renumber(&mut self) {
+        for (i, cue) in self.events_mut().enumerate() {
+            cue.index = Some((i + 1).to_string());
+        }
+    }
+}
+
 impl Document for SrtDocument {
     type Event = Cue;
+
+    fn new_event(&self, start: Timestamp, end: Timestamp, text: &RichText) -> Cue {
+        Cue::new(start, end, text)
+    }
+
+    fn insert(&mut self, index: usize, event: Cue) {
+        let slots = self.cue_slots();
+        let at = match slots.get(index) {
+            Some(&slot) => slot,
+            None => slots.last().map_or(self.blocks.len(), |&last| last + 1),
+        };
+        self.blocks.insert(at, Block::Cue(event));
+    }
+
+    fn push(&mut self, event: Cue) {
+        // 常见的逐条追加：直接定位最后一条字幕，避免每次统计条数
+        let at = self
+            .blocks
+            .iter()
+            .rposition(|b| matches!(b, Block::Cue(_)))
+            .map_or(self.blocks.len(), |last| last + 1);
+        self.blocks.insert(at, Block::Cue(event));
+    }
+
+    fn remove(&mut self, index: usize) -> Option<Cue> {
+        let slot = *self.cue_slots().get(index)?;
+        match self.blocks.remove(slot) {
+            Block::Cue(cue) => Some(cue),
+            Block::Raw(_) => unreachable!("cue_slots 只包含字幕块"),
+        }
+    }
+
+    fn remove_where(&mut self, filter: &dyn Filter) -> usize {
+        let before = self.blocks.len();
+        self.blocks.retain(|b| !matches!(b, Block::Cue(c) if filter.matches(c)));
+        before - self.blocks.len()
+    }
+
+    fn sort_by_time(&mut self) {
+        let slots = self.cue_slots();
+        sort_slots(&mut self.blocks, &slots, |b| match b {
+            Block::Cue(c) => c,
+            Block::Raw(_) => unreachable!("cue_slots 只包含字幕块"),
+        });
+    }
 
     fn events(&self) -> impl Iterator<Item = &Cue> {
         self.blocks.iter().filter_map(|b| match b {
