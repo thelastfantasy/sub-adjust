@@ -11,7 +11,7 @@ fn main() {
         return;
     }
     // 直接带参数调用 sub-adjust.exe 时（例如在脚本中写了完整文件名），借用父进程的控制台输出。
-    // 终端里的日常使用会走 sub-adjust.com，见 bin/sub-adjust-cli.rs。
+    // 终端里的日常使用请用 sub-adjust-cli，见 bin/sub-adjust-cli.rs。
     #[cfg(windows)]
     attach_parent_console();
     sub_adjust::run_cli(cli);

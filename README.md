@@ -20,7 +20,7 @@
 
 ## Windows
 
-包中有两个程序：双击 `sub-adjust.exe` 打开图形界面（不会出现控制台窗口）；在 cmd / PowerShell 中输入 `sub-adjust ...` 时会自动运行同目录的 `sub-adjust.com`（命令行版），终端会正常等待并显示输出，退出码、管道、重定向都可正常使用。建议把解压目录加入 `PATH`。
+包中有两个程序：双击 `sub-adjust.exe` 打开图形界面（不会出现控制台窗口）；在 cmd / PowerShell 中使用命令行版 `sub-adjust-cli`（例如 `sub-adjust-cli --offset 3`），终端会正常等待并显示输出，退出码、管道、重定向都可正常使用。建议把解压目录加入 `PATH`。下文命令行示例中的 `sub-adjust` 在 Windows 上请替换为 `sub-adjust-cli`。
 
 ## macOS
 

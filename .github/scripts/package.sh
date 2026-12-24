@@ -26,8 +26,8 @@ package_windows() {
     dir=$(bin_dir "$target")
     mkdir "$stage/$name"
     cp "$dir/sub-adjust.exe" "${common_files[@]}" "$stage/$name/"
-    # 控制台版改名为 .com：终端中输入 sub-adjust 时优先运行它（PATHEXT 中 .COM 在 .EXE 之前）
-    cp "$dir/sub-adjust-cli.exe" "$stage/$name/sub-adjust.com"
+    # 控制台版：在 cmd / PowerShell 中使用，终端会等待其结束（GUI 版 sub-adjust.exe 不会）
+    cp "$dir/sub-adjust-cli.exe" "$stage/$name/"
     (cd "$stage" && 7z a -tzip "$root/dist/$name.zip" "$name" >/dev/null)
 }
 

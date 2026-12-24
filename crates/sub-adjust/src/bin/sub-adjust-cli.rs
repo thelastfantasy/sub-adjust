@@ -1,5 +1,5 @@
-//! 控制台版入口。Windows 发布包中改名为 `sub-adjust.com`，与 GUI 版 `sub-adjust.exe` 并列：
-//! 在终端输入 `sub-adjust` 时优先运行本程序，终端会等待其结束并显示输出。
+//! 控制台版入口，Windows 发布包中与 GUI 版 `sub-adjust.exe` 并列：
+//! 在终端中运行时终端会等待其结束并显示输出（GUI 子系统的程序做不到）。
 //! 不带参数（或 `gui` 子命令）时在后台启动 GUI 版并立即返回，不占用终端。
 
 use std::path::PathBuf;
