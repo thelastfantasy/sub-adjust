@@ -6870,7 +6870,7 @@ dependencies = [
 
 [[package]]
 name = "sub-adjust"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -6883,7 +6883,7 @@ dependencies = [
 
 [[package]]
 name = "subtitle-core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
