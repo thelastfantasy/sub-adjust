@@ -5,14 +5,12 @@ mod cli;
 mod gui;
 mod jobs;
 
-use clap::Parser as _;
-
 fn main() {
     #[cfg(windows)]
     attach_parent_console();
 
     env_logger::init();
-    let cli = cli::Cli::parse();
+    let cli = cli::Cli::parse_args();
     if cli.wants_gui() {
         gui::run();
         return;

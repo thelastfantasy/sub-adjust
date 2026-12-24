@@ -29,7 +29,15 @@ const ISSUES_URL: &str = "https://github.com/thelastfantasy/sub-adjust/issues";
 // 默认的 `Assets` 只含组件自带的图标，这里额外嵌入界面用到的几个 Lucide 图标
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [Captions, TimerReset, ArrowRightLeft, Gauge, Files, RotateCcw]
+    [
+        Captions,
+        TimerReset,
+        ArrowRightLeft,
+        Gauge,
+        Files,
+        RotateCcw,
+        SquareTerminal
+    ]
 );
 
 struct AppAssets;
@@ -158,12 +166,24 @@ impl MainView {
             .child(SidebarGroup::new("功能").child(SidebarMenu::new().children(items)))
             .footer(
                 SidebarFooter::new().child(
-                    Button::new("feedback")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Github))
-                        .label("反馈问题")
-                        .on_click(|_, _, cx| cx.open_url(ISSUES_URL)),
+                    v_flex()
+                        .items_start()
+                        .child(
+                            Button::new("cli-help")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(IconName::SquareTerminal))
+                                .label("命令行帮助")
+                                .on_click(|_, window, cx| show_cli_help(window, cx)),
+                        )
+                        .child(
+                            Button::new("feedback")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(IconName::Github))
+                                .label("反馈问题")
+                                .on_click(|_, _, cx| cx.open_url(ISSUES_URL)),
+                        ),
                 ),
             )
     }
@@ -408,6 +428,26 @@ fn show_report(report: &Report, window: &mut Window, cx: &mut App) {
                 .whitespace_normal()
                 .text_color(cx.theme().foreground)
                 .child(summary.clone()),
+        )
+    });
+}
+
+/// 弹窗显示命令行帮助（与终端中 `--help` 的内容一致）。
+fn show_cli_help(window: &mut Window, cx: &mut App) {
+    let help: SharedString = crate::cli::help_text().into();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        dialog.title("命令行帮助").w(px(640.)).child(
+            div()
+                .id("cli-help")
+                .max_h(px(420.))
+                .overflow_y_scroll()
+                .p_3()
+                .rounded_md()
+                .bg(cx.theme().muted)
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .whitespace_normal()
+                .child(help.clone()),
         )
     });
 }

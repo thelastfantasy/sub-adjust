@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context as _, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Arg, ArgAction, Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use subtitle_core::filter::Layers;
 use subtitle_core::{Format, Shift};
 
@@ -94,10 +94,54 @@ pub enum Command {
 }
 
 impl Cli {
+    /// 解析命令行参数；`--help` / `--version` / 参数错误时打印信息并退出。
+    pub fn parse_args() -> Self {
+        Self::from_arg_matches(&command().get_matches()).unwrap_or_else(|e| e.exit())
+    }
+
     /// 是否应启动图形界面。
     pub fn wants_gui(&self) -> bool {
         matches!(self.command, None | Some(Command::Gui)) && self.adjust.offset.is_none()
     }
+}
+
+const HELP_TEMPLATE: &str = "{about-with-newline}\n用法: {usage}\n\n{all-args}{after-help}";
+
+/// 带中文帮助文本的 clap 命令定义，CLI 解析与 GUI 中的"命令行帮助"共用。
+pub fn command() -> clap::Command {
+    localize(
+        Cli::command().disable_version_flag(true).arg(
+            Arg::new("version")
+                .short('V')
+                .long("version")
+                .action(ArgAction::Version)
+                .help("显示版本号"),
+        ),
+    )
+    .mut_subcommands(localize)
+}
+
+/// GUI 中展示的帮助文本（不含终端颜色）。
+pub fn help_text() -> String {
+    command().render_long_help().to_string()
+}
+
+fn localize(cmd: clap::Command) -> clap::Command {
+    cmd.help_template(HELP_TEMPLATE)
+        .subcommand_help_heading("命令")
+        .disable_help_subcommand(true)
+        .disable_help_flag(true)
+        .arg(
+            Arg::new("help")
+                .short('h')
+                .long("help")
+                .action(ArgAction::Help)
+                .help("显示帮助"),
+        )
+        .mut_args(|arg| {
+            let heading = if arg.is_positional() { "参数" } else { "选项" };
+            arg.help_heading(heading)
+        })
 }
 
 fn files_or_cwd(inputs: Vec<PathBuf>, formats: &[Format]) -> anyhow::Result<Vec<PathBuf>> {
@@ -163,7 +207,8 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(std::iter::once("sub-adjust").chain(args.iter().copied()))
+        let matches = command().try_get_matches_from(std::iter::once("sub-adjust").chain(args.iter().copied()))?;
+        Cli::from_arg_matches(&matches)
     }
 
     #[test]
@@ -187,5 +232,15 @@ mod tests {
         assert!(parse(&["gui"]).unwrap().wants_gui());
         assert!(parse(&["--layers", "0"]).is_err(), "--layers 需要 --offset");
         assert!(parse(&["a.ass"]).is_err(), "文件参数需要 --offset");
+    }
+
+    #[test]
+    fn help_is_localized() {
+        command().debug_assert();
+        let help = help_text();
+        for expected in ["用法: sub-adjust", "命令:", "选项:", "显示帮助", "--offset <SECONDS>"] {
+            assert!(help.contains(expected), "缺少 {expected:?}:\n{help}");
+        }
+        assert!(!help.contains("Print help"));
     }
 }
