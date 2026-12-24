@@ -55,6 +55,7 @@ run() {
 }
 
 while IFS= read -r line; do
+    line=${line%$'\r'}
     [[ -z "$line" || "$line" == \#* ]] || run "$line"
 done <"$commands"
 

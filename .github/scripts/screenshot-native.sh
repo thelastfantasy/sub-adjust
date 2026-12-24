@@ -23,6 +23,7 @@ cp example.ass example.srt example.ssa "$demo"/
 # 把 `shot <名字>` 翻译成 driver 的 screenshot 命令；先等待窗口完成首帧
 script="wait 2000"$'\n'
 while IFS= read -r line; do
+    line=${line%$'\r'}
     [[ -z "$line" || "$line" == \#* ]] && continue
     if [[ "$line" == shot\ * ]]; then
         script+="wait 500"$'\n'"screenshot \"$(native "$out/${line#shot }.png")\""$'\n'
