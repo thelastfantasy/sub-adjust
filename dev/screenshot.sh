@@ -14,7 +14,7 @@ cargo build -p sub-adjust --features preview --quiet
 bin="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/sub-adjust"
 out="$root/target/screenshots"
 mkdir -p "$out"
-width=${WIDTH:-640} height=${HEIGHT:-600}
+width=${WIDTH:-880} height=${HEIGHT:-640}
 
 export DISPLAY=:99 XDG_RUNTIME_DIR=/tmp/xdg
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"

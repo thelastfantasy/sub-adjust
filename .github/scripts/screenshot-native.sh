@@ -14,7 +14,8 @@ exe="$root/$exe"
 out="$root/target/screenshots"
 mkdir -p "$out"
 
-native() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }
+# driver 在双引号内把反斜杠当转义符，Windows 上用正斜杠形式（D:/a/...）
+native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 
 demo=$(mktemp -d)
 cp example.ass example.srt example.ssa "$demo"/
@@ -32,7 +33,7 @@ done <"$commands"
 
 cd "$demo"
 # stdin 结束后 driver 会退出程序
-printf '%s' "$script" | GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=640x600 "$exe" | tee "$out/driver.log"
+printf '%s' "$script" | GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=880x640 "$exe" | tee "$out/driver.log"
 if grep -q '"ok":false' "$out/driver.log"; then
     echo "driver 报错" >&2
     exit 1

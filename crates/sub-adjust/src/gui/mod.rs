@@ -1,4 +1,6 @@
-//! 图形界面：一个窗口，三个功能页。
+//! 图形界面：左侧导航，右侧为三个功能页。
+//!
+//! 每个页面由 [`page`] 组织为"标题 → 分组内容 → 底部操作栏"。
 
 mod adjust;
 mod convert;
@@ -6,25 +8,56 @@ mod fps;
 
 use std::path::{Path, PathBuf};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Context, Entity, PathPromptOptions, SharedString, Window, WindowBounds, WindowOptions, div, px, size,
+    AnyElement, App, Bounds, ClickEvent, Context, Entity, PathPromptOptions, SharedString, Window, WindowBounds,
+    WindowOptions, div, px, size,
 };
+use subtitle_core::Format;
 
 use crate::jobs::{self, Report};
 
 const ISSUES_URL: &str = "https://github.com/thelastfantasy/sub-adjust/issues";
 
+// 默认的 `Assets` 只含组件自带的图标，这里额外嵌入界面用到的几个 Lucide 图标
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [Captions, TimerReset, ArrowRightLeft, Gauge, Files, RotateCcw]
+);
+
+struct AppAssets;
+
+impl gpui_kit::AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
 pub fn run() {
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    gpui_kit::application().with_assets(AppAssets).run(|cx| {
         gpui_kit::init(cx);
-        let bounds = Bounds::centered(None, size(px(640.), px(600.)), cx);
+        let bounds = Bounds::centered(None, size(px(880.), px(640.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(720.), px(560.))),
             titlebar: Some(gpui_kit::TitlebarOptions {
                 title: Some(format!("sub-adjust v{}", env!("CARGO_PKG_VERSION")).into()),
                 ..Default::default()
@@ -35,70 +68,283 @@ pub fn run() {
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Adjust,
+    Convert,
+    Fps,
+}
+
+impl Page {
+    const ALL: [Page; 3] = [Page::Adjust, Page::Convert, Page::Fps];
+
+    fn label(self) -> &'static str {
+        match self {
+            Page::Adjust => "时间轴调整",
+            Page::Convert => "SRT 转 ASS",
+            Page::Fps => "帧率转换",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Page::Adjust => IconName::TimerReset,
+            Page::Convert => IconName::ArrowRightLeft,
+            Page::Fps => IconName::Gauge,
+        }
+    }
+}
+
 struct MainView {
-    active_tab: usize,
-    adjust: Entity<adjust::AdjustTab>,
-    convert: Entity<convert::ConvertTab>,
-    fps: Entity<fps::FpsTab>,
+    page: Page,
+    adjust: Entity<adjust::AdjustPage>,
+    convert: Entity<convert::ConvertPage>,
+    fps: Entity<fps::FpsPage>,
 }
 
 impl MainView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let dir = initial_dir();
         Self {
-            active_tab: 0,
-            adjust: cx.new(|cx| adjust::AdjustTab::new(dir.clone(), window, cx)),
-            convert: cx.new(|cx| convert::ConvertTab::new(dir, window, cx)),
-            fps: cx.new(|cx| fps::FpsTab::new(window, cx)),
+            page: Page::Adjust,
+            adjust: cx.new(|cx| adjust::AdjustPage::new(dir.clone(), window, cx)),
+            convert: cx.new(|cx| convert::ConvertPage::new(dir, window, cx)),
+            fps: cx.new(|cx| fps::FpsPage::new(window, cx)),
         }
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items = Page::ALL.map(|page| {
+            SidebarMenuItem::new(page.label())
+                .icon(Icon::new(page.icon()))
+                .active(self.page == page)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = page;
+                    cx.notify();
+                }))
+        });
+
+        Sidebar::new("nav")
+            .collapsible(false)
+            .w(px(200.))
+            .header(
+                SidebarHeader::new().child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size_8()
+                                .flex_none()
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(cx.theme().primary)
+                                .text_color(cx.theme().primary_foreground)
+                                .child(Icon::new(IconName::Captions)),
+                        )
+                        .child(
+                            v_flex()
+                                .child(div().text_sm().font_semibold().child("字幕工具箱"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(concat!("sub-adjust v", env!("CARGO_PKG_VERSION"))),
+                                ),
+                        ),
+                ),
+            )
+            .child(SidebarGroup::new("功能").child(SidebarMenu::new().children(items)))
+            .footer(
+                SidebarFooter::new().child(
+                    Button::new("feedback")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Github))
+                        .label("反馈问题")
+                        .on_click(|_, _, cx| cx.open_url(ISSUES_URL)),
+                ),
+            )
     }
 }
 
 impl Render for MainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match self.active_tab {
-            0 => self.adjust.clone().into_any_element(),
-            1 => self.convert.clone().into_any_element(),
-            _ => self.fps.clone().into_any_element(),
+        let content = match self.page {
+            Page::Adjust => self.adjust.clone().into_any_element(),
+            Page::Convert => self.convert.clone().into_any_element(),
+            Page::Fps => self.fps.clone().into_any_element(),
         };
 
-        v_flex()
+        h_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                TabBar::new("tabs")
-                    .px_3()
-                    .pt_2()
-                    .selected_index(self.active_tab)
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.active_tab = *ix;
-                        cx.notify();
-                    }))
-                    .child(Tab::new().label("时间轴调整"))
-                    .child(Tab::new().label("SRT 转 ASS"))
-                    .child(Tab::new().label("帧率转换")),
+            .child(self.sidebar(cx))
+            .child(div().flex_1().min_w_0().h_full().child(content))
+    }
+}
+
+/// 页面骨架：标题与说明、可滚动的内容区、底部操作栏（左侧说明 + 右侧主按钮）。
+fn page(
+    title: &'static str,
+    description: &'static str,
+    body: impl IntoElement,
+    summary: impl IntoElement,
+    action: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    v_flex()
+        .size_full()
+        .child(
+            v_flex()
+                .px_6()
+                .pt_5()
+                .pb_3()
+                .gap_1()
+                .child(div().text_xl().font_semibold().child(title))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(description),
+                ),
+        )
+        .child(
+            div()
+                .id("page-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(v_flex().px_6().pb_4().gap_4().child(body)),
+        )
+        .child(
+            h_flex()
+                .px_6()
+                .py_3()
+                .gap_4()
+                .justify_between()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(summary),
+                )
+                .child(action),
+        )
+}
+
+/// 带标题的分组。
+fn section(title: &'static str) -> GroupBox {
+    GroupBox::new()
+        .fill()
+        .title(div().text_sm().font_semibold().child(title))
+}
+
+/// 表单行：左侧固定宽度的标签，右侧控件。
+fn field(label: &'static str, control: impl IntoElement) -> impl IntoElement {
+    h_flex()
+        .gap_3()
+        .child(div().w(px(96.)).flex_none().text_sm().child(label))
+        .child(div().flex_1().min_w_0().child(control))
+}
+
+/// 主操作按钮，执行中显示加载状态。
+fn action_button(id: &'static str, label: &'static str, running: bool) -> Button {
+    use gpui_kit::component::Disableable as _;
+    Button::new(id)
+        .primary()
+        .icon(Icon::new(IconName::Play))
+        .label(if running { "处理中…" } else { label })
+        .loading(running)
+        .disabled(running)
+}
+
+fn format_tag(path: &Path) -> Tag {
+    match Format::from_path(path) {
+        Some(Format::Srt) => Tag::info().child("SRT"),
+        Some(Format::Ass) => Tag::success().child("ASS"),
+        Some(Format::Ssa) => Tag::warning().child("SSA"),
+        None => Tag::secondary().child("?"),
+    }
+}
+
+/// 文件列表：格式标签 + 文件名；为空时显示提示。
+fn file_list(id: &'static str, files: &[PathBuf], empty: &'static str, cx: &App) -> AnyElement {
+    if files.is_empty() {
+        return h_flex()
+            .py_4()
+            .justify_center()
+            .gap_2()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(Icon::new(IconName::Info).small())
+            .child(empty)
+            .into_any_element();
+    }
+    div()
+        .id(id)
+        .max_h(px(150.))
+        .overflow_y_scroll()
+        .child(v_flex().gap_1().children(files.iter().map(|path| {
+            h_flex().gap_2().child(format_tag(path).xsmall()).child(
+                div()
+                    .text_sm()
+                    .truncate()
+                    .child(SharedString::from(jobs::display_name(path))),
             )
-            .child(div().flex_1().min_h_0().p_4().child(content))
+        })))
+        .into_any_element()
+}
+
+/// 目录分组：路径 + 更改/刷新按钮 + 文件列表。
+fn dir_section(
+    id: &'static str,
+    dir: &Path,
+    files: &[PathBuf],
+    empty: &'static str,
+    on_change: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_refresh: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    section("工作目录").child(
+        v_flex()
+            .gap_3()
             .child(
                 h_flex()
-                    .px_4()
-                    .py_2()
-                    .justify_between()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("v{}", env!("CARGO_PKG_VERSION")))
+                    .gap_2()
+                    .child(Icon::new(IconName::FolderOpen).text_color(cx.theme().muted_foreground))
                     .child(
-                        Button::new("feedback")
-                            .link()
-                            .xsmall()
-                            .label("反馈问题")
-                            .on_click(|_, _, cx| cx.open_url(ISSUES_URL)),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .truncate()
+                            .child(SharedString::from(dir.display().to_string())),
+                    )
+                    .child(
+                        Button::new((id, 0usize))
+                            .small()
+                            .outline()
+                            .label("更改")
+                            .on_click(on_change),
+                    )
+                    .child(
+                        Button::new((id, 1usize))
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .tooltip("重新扫描")
+                            .on_click(on_refresh),
                     ),
             )
-    }
+            .child(file_list(id, files, empty, cx)),
+    )
 }
 
 /// 默认工作目录：当前目录；若为根目录（如 macOS 从 Finder 启动），改用程序所在目录，
@@ -140,59 +386,6 @@ fn pick_dir<V: 'static>(cx: &mut Context<V>, on_pick: impl FnOnce(&mut V, PathBu
     .detach();
 }
 
-/// 目录行：显示路径与找到的文件数，附带"更改目录"和"刷新"按钮。
-fn dir_row(
-    id: &'static str,
-    dir: &Path,
-    file_count: usize,
-    kind: &str,
-    on_change: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-    on_refresh: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> impl IntoElement {
-    v_flex()
-        .gap_1()
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(dir.display().to_string())),
-                )
-                .child(
-                    Button::new((id, 0usize))
-                        .small()
-                        .outline()
-                        .label("更改目录")
-                        .on_click(on_change),
-                )
-                .child(
-                    Button::new((id, 1usize))
-                        .small()
-                        .ghost()
-                        .label("刷新")
-                        .on_click(on_refresh),
-                ),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(if file_count == 0 {
-                    cx.theme().danger
-                } else {
-                    cx.theme().muted_foreground
-                })
-                .child(if file_count == 0 {
-                    format!("该目录下没有{kind}文件")
-                } else {
-                    format!("找到 {file_count} 个{kind}文件")
-                }),
-        )
-}
-
 /// 处理完成后展示结果：全部成功用通知，有失败或注意事项时弹窗。
 fn show_report(report: &Report, window: &mut Window, cx: &mut App) {
     let summary = report.summary();
@@ -219,6 +412,10 @@ fn show_report(report: &Report, window: &mut Window, cx: &mut App) {
     });
 }
 
+fn notify_error(message: &str, window: &mut Window, cx: &mut App) {
+    window.push_notification(Notification::error(message.to_owned()), cx);
+}
+
 /// 在后台线程执行 `job`，完成后回到 UI 线程调用 `done`。
 fn run_in_background<V: 'static>(
     window: &mut Window,
@@ -238,6 +435,6 @@ fn run_in_background<V: 'static>(
     .detach();
 }
 
-fn scan(dir: &Path, formats: &[subtitle_core::Format]) -> Vec<PathBuf> {
+fn scan(dir: &Path, formats: &[Format]) -> Vec<PathBuf> {
     jobs::scan_dir(dir, formats).unwrap_or_default()
 }
