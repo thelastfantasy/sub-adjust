@@ -192,8 +192,17 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
 
 fn print_report(report: &Report) -> anyhow::Result<()> {
     let cwd = std::env::current_dir().ok();
-    for path in &report.succeeded {
-        println!("成功: {}", relative_to(path, cwd.as_deref()).display());
+    for (input, output) in &report.succeeded {
+        let input = relative_to(input, cwd.as_deref());
+        if input == relative_to(output, cwd.as_deref()) {
+            println!("成功: {}", input.display());
+        } else {
+            println!(
+                "成功: {} → {}",
+                input.display(),
+                relative_to(output, cwd.as_deref()).display()
+            );
+        }
     }
     println!("\n{}", report.summary());
     if report.failed.is_empty() {

@@ -11,10 +11,12 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -331,9 +333,28 @@ fn format_tag(path: &Path) -> Tag {
     }
 }
 
-/// 文件列表：格式标签 + 文件名；为空时显示提示。
+/// 文件列表中的一行：文件，以及可选的说明（如失败原因）。
+struct FileRow {
+    path: PathBuf,
+    detail: Option<SharedString>,
+}
+
+impl From<&PathBuf> for FileRow {
+    fn from(path: &PathBuf) -> Self {
+        Self {
+            path: path.clone(),
+            detail: None,
+        }
+    }
+}
+
+/// 文件列表：带边框的列表框，每行为格式标签 + 文件名（+ 说明），内容多时可滚动；为空时显示提示。
 fn file_list(id: &'static str, files: &[PathBuf], empty: &'static str, cx: &App) -> AnyElement {
-    if files.is_empty() {
+    file_rows(id, files.iter().map(FileRow::from).collect(), empty, 190., cx)
+}
+
+fn file_rows(id: &'static str, rows: Vec<FileRow>, empty: &'static str, max_h: f32, cx: &App) -> AnyElement {
+    if rows.is_empty() {
         return h_flex()
             .py_4()
             .justify_center()
@@ -344,17 +365,35 @@ fn file_list(id: &'static str, files: &[PathBuf], empty: &'static str, cx: &App)
             .child(empty)
             .into_any_element();
     }
+    let border = cx.theme().border;
+    let muted = cx.theme().muted_foreground;
     div()
         .id(id)
-        .max_h(px(150.))
+        .max_h(px(max_h))
         .overflow_y_scroll()
-        .child(v_flex().gap_1().children(files.iter().map(|path| {
-            h_flex().gap_2().child(format_tag(path).xsmall()).child(
-                div()
-                    .text_sm()
-                    .truncate()
-                    .child(SharedString::from(jobs::display_name(path))),
-            )
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(cx.theme().background)
+        .child(v_flex().children(rows.into_iter().enumerate().map(move |(i, row)| {
+            v_flex()
+                .px_3()
+                .py_1p5()
+                .gap_0p5()
+                .when(i > 0, |d| d.border_t_1().border_color(border))
+                .child(
+                    h_flex().gap_2().child(format_tag(&row.path).xsmall()).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .truncate()
+                            .child(SharedString::from(jobs::display_name(&row.path))),
+                    ),
+                )
+                .when_some(row.detail, |d, detail| {
+                    d.child(div().text_xs().text_color(muted).whitespace_normal().child(detail))
+                })
         })))
         .into_any_element()
 }
@@ -423,29 +462,88 @@ fn pick_dir<V: 'static>(cx: &mut Context<V>, on_pick: impl FnOnce(&mut V, PathBu
     .detach();
 }
 
-/// 处理完成后展示结果：全部成功用通知，有失败或注意事项时弹窗。
-fn show_report(report: &Report, window: &mut Window, cx: &mut App) {
-    let summary = report.summary();
-    if !report.has_details() {
-        window.push_notification(Notification::success(summary).title("处理完成"), cx);
+/// 处理完成后展示结果。
+///
+/// `list_outputs` 为真（生成了新文件的操作）时总是弹窗列出输出文件，并提供"在文件夹中显示"；
+/// 否则全部成功时只弹出通知，有失败或注意事项时才弹窗。
+fn show_report(report: &Report, list_outputs: bool, window: &mut Window, cx: &mut App) {
+    let outputs: Vec<PathBuf> = if list_outputs {
+        report.outputs().cloned().collect()
+    } else {
+        Vec::new()
+    };
+    if outputs.is_empty() && !report.has_details() {
+        window.push_notification(Notification::success(report.headline()).title("处理完成"), cx);
         return;
     }
+
     let title = if report.failed.is_empty() {
         "处理完成"
     } else {
         "部分文件处理失败"
     };
+    let headline: SharedString = report.headline().into();
+    let failed: Vec<(PathBuf, SharedString)> = report
+        .failed
+        .iter()
+        .map(|(p, reason)| (p.clone(), reason.clone().into()))
+        .collect();
+    let notes = report.notes.clone();
+
     window.open_dialog(cx, move |dialog, _, cx| {
-        dialog.title(title).w(px(520.)).child(
-            div()
-                .id("report")
-                .max_h(px(360.))
-                .overflow_y_scroll()
-                .text_sm()
-                .whitespace_normal()
-                .text_color(cx.theme().foreground)
-                .child(summary.clone()),
-        )
+        let heading = |text: &'static str| div().text_sm().font_semibold().child(text);
+        let mut body = v_flex().gap_3().child(div().text_sm().child(headline.clone()));
+        if !outputs.is_empty() {
+            body = body
+                .child(heading("输出文件"))
+                .child(file_list("report-outputs", &outputs, "", cx));
+        }
+        if !failed.is_empty() {
+            let rows = failed
+                .iter()
+                .map(|(path, reason)| FileRow {
+                    path: path.clone(),
+                    detail: Some(reason.clone()),
+                })
+                .collect();
+            body = body
+                .child(heading("失败"))
+                .child(file_rows("report-failed", rows, "", 180., cx));
+        }
+        for (i, note) in notes.iter().enumerate() {
+            body = body
+                .child(heading("注意"))
+                .child(
+                    div()
+                        .text_sm()
+                        .child(TextView::markdown(("report-note", i), note.message.clone())),
+                )
+                .child(file_rows(
+                    "report-note-files",
+                    note.files.iter().map(FileRow::from).collect(),
+                    "",
+                    120.,
+                    cx,
+                ));
+        }
+
+        let reveal = outputs.first().cloned().map(|first| {
+            Button::new("reveal")
+                .outline()
+                .icon(Icon::new(IconName::FolderOpen))
+                .label("在文件夹中显示")
+                .on_click(move |_, _, cx| cx.reveal_path(&first))
+        });
+        dialog
+            .title(title)
+            .w(px(560.))
+            .child(div().id("report").max_h(px(440.)).overflow_y_scroll().child(body))
+            .footer(
+                DialogFooter::new()
+                    .gap_2()
+                    .children(reveal)
+                    .child(DialogClose::new().child(Button::new("close-report").primary().label("关闭"))),
+            )
     });
 }
 
@@ -477,6 +575,7 @@ fn notify_error(message: &str, window: &mut Window, cx: &mut App) {
 fn run_in_background<V: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,
+    list_outputs: bool,
     job: impl FnOnce() -> Report + Send + 'static,
     done: impl FnOnce(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) {
@@ -484,7 +583,7 @@ fn run_in_background<V: 'static>(
     cx.spawn_in(window, async move |this, cx| {
         let report = task.await;
         let _ = this.update_in(cx, |this, window, cx| {
-            show_report(&report, window, cx);
+            show_report(&report, list_outputs, window, cx);
             done(this, window, cx);
             cx.notify();
         });

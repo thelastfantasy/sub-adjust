@@ -45,6 +45,7 @@ impl ConvertPage {
         super::run_in_background(
             window,
             cx,
+            true,
             move || jobs::convert(&files, &template),
             |this, _, _| this.running = false,
         );

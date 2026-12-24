@@ -9,10 +9,27 @@ use subtitle_core::{Filter, FilterExt as _, Format, Rescale, Shift, Subtitle};
 
 #[derive(Debug, Default)]
 pub struct Report {
-    pub succeeded: Vec<PathBuf>,
+    /// 处理成功的文件：(输入, 输出)。原地修改时两者相同。
+    pub succeeded: Vec<(PathBuf, PathBuf)>,
     pub failed: Vec<(PathBuf, String)>,
     /// 处理成功但需要用户留意的情况。
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
+}
+
+/// 一条注意事项。
+#[derive(Debug, Clone)]
+pub struct Note {
+    /// 说明文字，代码（如覆盖标签）用反引号标记，GUI 中按行内代码显示。
+    pub message: String,
+    /// 涉及的文件。
+    pub files: Vec<PathBuf>,
+}
+
+impl Note {
+    /// 去掉反引号的纯文本，用于命令行输出。
+    pub fn plain_message(&self) -> String {
+        self.message.replace('`', "")
+    }
 }
 
 impl Report {
@@ -24,31 +41,59 @@ impl Report {
         !self.failed.is_empty() || !self.notes.is_empty()
     }
 
-    pub fn summary(&self) -> String {
-        let mut s = format!(
+    /// 生成的新文件（不含原地修改的文件）。
+    pub fn outputs(&self) -> impl Iterator<Item = &PathBuf> {
+        self.succeeded.iter().filter(|(i, o)| i != o).map(|(_, o)| o)
+    }
+
+    /// 一句话汇总。
+    pub fn headline(&self) -> String {
+        format!(
             "共处理 {} 个文件，成功 {} 个，失败 {} 个。",
             self.total(),
             self.succeeded.len(),
             self.failed.len()
-        );
+        )
+    }
+
+    /// 失败原因与注意事项，没有时为空串。
+    pub fn details(&self) -> String {
+        let mut s = String::new();
         if !self.failed.is_empty() {
-            s.push_str("\n\n失败原因：");
+            s.push_str("失败原因：");
             for (path, reason) in &self.failed {
                 let _ = write!(s, "\n{}: {reason}", display_name(path));
             }
         }
         if !self.notes.is_empty() {
-            s.push_str("\n\n注意：");
+            if !s.is_empty() {
+                s.push_str("\n\n");
+            }
+            s.push_str("注意：");
             for note in &self.notes {
-                let _ = write!(s, "\n{note}");
+                let _ = write!(s, "\n{}", note.plain_message());
+                for file in &note.files {
+                    let _ = write!(s, "\n  {}", display_name(file));
+                }
             }
         }
         s
     }
 
-    fn record(&mut self, path: &Path, result: anyhow::Result<()>) {
+    /// 汇总 + 失败原因与注意事项。
+    pub fn summary(&self) -> String {
+        let details = self.details();
+        if details.is_empty() {
+            self.headline()
+        } else {
+            format!("{}\n\n{details}", self.headline())
+        }
+    }
+
+    /// 记录一个文件的处理结果，成功时附带输出文件路径。
+    fn record(&mut self, path: &Path, result: anyhow::Result<PathBuf>) {
         match result {
-            Ok(()) => self.succeeded.push(path.to_owned()),
+            Ok(output) => self.succeeded.push((path.to_owned(), output)),
             Err(e) => self.failed.push((path.to_owned(), format!("{e:#}"))),
         }
     }
@@ -89,7 +134,7 @@ pub fn adjust(files: &[PathBuf], shift: Shift, filter: &dyn Filter) -> Report {
             let mut sub = Subtitle::load(path)?;
             sub.retime(&shift, filter);
             sub.save(path)?;
-            Ok(())
+            Ok(path.clone())
         })();
         report.record(path, result);
     }
@@ -112,18 +157,19 @@ pub fn convert(files: &[PathBuf], template: &str) -> Report {
             }
             .convert(&srt)?;
             if out.has_positioning {
-                tagged.push(display_name(path));
+                tagged.push(path.clone());
             }
-            subtitle_core::save(&out.document, &path.with_file_name(format!("{stem}.converted.ass")))?;
-            Ok(())
+            let target = path.with_file_name(format!("{stem}.converted.ass"));
+            subtitle_core::save(&out.document, &target)?;
+            Ok(target)
         })();
         report.record(path, result);
     }
     if !tagged.is_empty() {
-        report.notes.push(format!(
-            "以下文件含有 {{\\anN}} 定位标签，请检查转换结果：\n{}",
-            tagged.join("\n")
-        ));
+        report.notes.push(Note {
+            message: "以下文件含有 `{\\anN}` 定位标签，请检查转换结果：".to_owned(),
+            files: tagged,
+        });
     }
     report
 }
@@ -138,8 +184,9 @@ pub fn rescale(files: &[PathBuf], source_fps: f64, target_fps: f64) -> Report {
             sub.retime(&rescale, &filter::all());
             let name = display_name(path);
             let ext = path.extension().unwrap_or_default().to_string_lossy();
-            sub.save(&path.with_file_name(format!("{name}.{target_fps}-converted.{ext}")))?;
-            Ok(())
+            let target = path.with_file_name(format!("{name}.{target_fps}-converted.{ext}"));
+            sub.save(&target)?;
+            Ok(target)
         })();
         report.record(path, result);
     }
