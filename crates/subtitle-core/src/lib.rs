@@ -118,7 +118,32 @@ impl Subtitle {
         }
     }
 
-    pub fn retime(&mut self, transform: &(impl Transform + ?Sized), filter: &(impl Filter + ?Sized)) -> usize {
+    /// 可修改地遍历所有字幕。
+    pub fn events_mut(&mut self) -> Box<dyn Iterator<Item = &mut dyn Event> + '_> {
+        match self {
+            Self::Srt(d) => Box::new(d.events_mut().map(|e| e as &mut dyn Event)),
+            Self::Ass(d) => Box::new(d.events_mut().map(|e| e as &mut dyn Event)),
+        }
+    }
+
+    /// 第 `index` 条字幕（从 0 开始，按文件中的顺序，ASS 的 Comment 也计入）。
+    pub fn event_mut(&mut self, index: usize) -> Option<&mut dyn Event> {
+        match self {
+            Self::Srt(d) => d.event_mut(index).map(|e| e as &mut dyn Event),
+            Self::Ass(d) => d.event_mut(index).map(|e| e as &mut dyn Event),
+        }
+    }
+
+    /// 符合 `filter` 的字幕，可对其逐条应用 [`Event`] 的操作。
+    pub fn select_mut<'a>(&'a mut self, filter: &'a dyn Filter) -> Box<dyn Iterator<Item = &'a mut dyn Event> + 'a> {
+        match self {
+            Self::Srt(d) => Box::new(d.select_mut(filter).map(|e| e as &mut dyn Event)),
+            Self::Ass(d) => Box::new(d.select_mut(filter).map(|e| e as &mut dyn Event)),
+        }
+    }
+
+    /// 对符合 `filter` 的字幕应用 `transform`，返回调整的条数。
+    pub fn retime(&mut self, transform: &dyn Transform, filter: &dyn Filter) -> usize {
         match self {
             Self::Srt(d) => d.retime(transform, filter),
             Self::Ass(d) => d.retime(transform, filter),
@@ -145,6 +170,29 @@ mod tests {
             sub.to_text(),
             "[Events]\nFormat: Layer, Start, End, Text\nDialogue: 0,0:00:01.00,0:00:02.00,a\nDialogue: 1,0:00:00.00,0:00:00.50,b\nComment: 1,0:00:00.00,0:00:00.50,c\n"
         );
+    }
+
+    #[test]
+    fn shift_single_event() {
+        let src = "[Events]\nFormat: Layer, Start, End, Text\nDialogue: 0,0:00:01.00,0:00:02.00,a\nDialogue: 0,0:00:01.00,0:00:02.00,b\n";
+        let mut sub = Subtitle::parse(src, Format::Ass, TextFormat::default()).unwrap();
+        sub.event_mut(1).unwrap().shift(Shift::from_secs(1.5));
+        assert!(sub.event_mut(2).is_none());
+        assert_eq!(
+            sub.to_text(),
+            "[Events]\nFormat: Layer, Start, End, Text\nDialogue: 0,0:00:01.00,0:00:02.00,a\nDialogue: 0,0:00:02.50,0:00:03.50,b\n"
+        );
+
+        let mut srt = Subtitle::parse(
+            "1\n00:00:01,000 --> 00:00:02,000\nx\n",
+            Format::Srt,
+            TextFormat::default(),
+        )
+        .unwrap();
+        for ev in srt.events_mut() {
+            ev.shift(Shift::from_millis(-80));
+        }
+        assert_eq!(srt.to_text(), "1\n00:00:00,920 --> 00:00:01,920\nx\n");
     }
 
     #[test]

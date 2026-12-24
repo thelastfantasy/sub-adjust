@@ -26,9 +26,14 @@ impl Timestamp {
         Self(self.0.saturating_add(offset_ms).max(0))
     }
 
-    /// 按比例缩放（用于帧率转换），四舍五入到毫秒。
+    /// 按比例缩放，四舍五入到毫秒。
     pub fn scale(self, ratio: f64) -> Self {
         Self(((self.0 as f64) * ratio).round().max(0.0) as i64)
+    }
+
+    /// 帧率转换：在 `source_fps` 下位于某一帧的时间点，换算为 `target_fps` 下同一帧的时间点。
+    pub fn rescale(self, source_fps: f64, target_fps: f64) -> Self {
+        self.scale(source_fps / target_fps)
     }
 
     /// 解析 `h:mm:ss.cc` / `hh:mm:ss,mmm` 等形式。
@@ -125,6 +130,13 @@ mod tests {
         assert_eq!(t.to_srt(), "01:02:03,456");
         assert_eq!(Timestamp::from_millis(-5).to_ass(), "0:00:00.00");
         assert_eq!(Timestamp::from_millis(59_995).to_ass(), "0:01:00.00");
+    }
+
+    #[test]
+    fn rescale() {
+        // 25fps 下第 600 帧（24s）在 50fps 下为 12s
+        assert_eq!(Timestamp::from_millis(24_000).rescale(25.0, 50.0).as_millis(), 12_000);
+        assert_eq!(Timestamp::from_millis(25_000).rescale(23.976, 25.0).as_millis(), 23_976);
     }
 
     #[test]
