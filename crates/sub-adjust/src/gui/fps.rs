@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -7,13 +5,14 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, PathPromptOptions, Window, div, px};
 
-use super::{action_button, file_list, notify_error, page, section};
+use super::selection::FileSelection;
+use super::{action_button, notify_error, page, section};
 use crate::jobs;
 
 const COMMON_FRAMERATES: &[&str] = &["23.976", "24", "25", "29.97", "30", "59.94", "60"];
 
 pub struct FpsPage {
-    files: Vec<PathBuf>,
+    files: FileSelection,
     source: Entity<InputState>,
     target: Entity<InputState>,
     running: bool,
@@ -27,7 +26,7 @@ impl FpsPage {
             cx.observe(input, |_, _, cx| cx.notify()).detach();
         }
         Self {
-            files: Vec::new(),
+            files: FileSelection::flat(),
             source,
             target,
             running: false,
@@ -44,10 +43,12 @@ impl FpsPage {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.files = paths
-                        .into_iter()
-                        .filter(|p| subtitle_core::Format::from_path(p).is_some())
-                        .collect();
+                    // 追加到列表（去重），可多次选择
+                    this.files.add(
+                        paths
+                            .into_iter()
+                            .filter(|p| subtitle_core::Format::from_path(p).is_some()),
+                    );
                     cx.notify();
                 });
             }
@@ -69,12 +70,14 @@ impl FpsPage {
     }
 
     fn summary(&self, cx: &Context<Self>) -> String {
+        let selected = self.files.selected_count();
         match self.rates(cx) {
             _ if self.files.is_empty() => "请先选择字幕文件".into(),
+            _ if selected == 0 => "请至少勾选一个文件".into(),
             (Some(s), Some(t)) => format!(
-                "{} 个文件：{s} → {t} fps，时间轴 ×{:.4}，另存为新文件",
-                self.files.len(),
-                s / t
+                "{selected} 个文件：{s} → {t} fps，时间轴 ×{:.4}，另存为新文件{}",
+                s / t,
+                super::excluded_note(self.files.len() - selected)
             ),
             _ => "请填写源帧率和目标帧率".into(),
         }
@@ -87,13 +90,17 @@ impl FpsPage {
         if self.files.is_empty() {
             return notify_error("请先选择需要转换的字幕文件", window, cx);
         }
-        let files = self.files.clone();
+        let files = self.files.selected();
+        if files.is_empty() {
+            return notify_error("请至少勾选一个文件", window, cx);
+        }
         self.running = true;
         cx.notify();
         super::run_in_background(
             window,
             cx,
             true,
+            None,
             move || jobs::rescale(&files, source, target),
             |this, _, _| this.running = false,
         );
@@ -132,6 +139,13 @@ impl FpsPage {
 
 impl Render for FpsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = super::selection_list(
+            "fps-files",
+            &self.files,
+            "支持 ASS / SSA / SRT，可多选，也可以把文件或文件夹拖进窗口",
+            cx,
+            |this: &mut Self| &mut this.files,
+        );
         let files_section =
             section("字幕文件").child(
                 v_flex()
@@ -159,15 +173,10 @@ impl Render for FpsPage {
                                 div()
                                     .text_sm()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(format!("已选择 {} 个", self.files.len())),
+                                    .child("可多次选择，文件会追加到列表"),
                             ),
                     )
-                    .child(file_list(
-                        "fps-files",
-                        &self.files,
-                        "支持 ASS / SSA / SRT，可多选，也可以把文件或文件夹拖进窗口",
-                        cx,
-                    )),
+                    .child(list),
             );
 
         let source = self.source.clone();
@@ -198,12 +207,8 @@ impl Render for FpsPage {
             ),
             cx,
             |this: &mut Self, paths, cx| {
-                // 追加到列表，去掉重复的文件
-                for path in super::dropped_subtitles(paths) {
-                    if !this.files.contains(&path) {
-                        this.files.push(path);
-                    }
-                }
+                // 追加到列表（去重）
+                this.files.add(super::dropped_subtitles(paths));
                 cx.notify();
             },
         )

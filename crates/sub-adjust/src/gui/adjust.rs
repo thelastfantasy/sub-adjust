@@ -9,12 +9,13 @@ use gpui_kit::{Context, Entity, Window, div};
 use subtitle_core::Shift;
 use subtitle_core::filter::Layers;
 
+use super::selection::FileSelection;
 use super::{action_button, dir_section, field, notify_error, page, section};
 use crate::jobs;
 
 pub struct AdjustPage {
     dir: PathBuf,
-    files: Vec<PathBuf>,
+    files: FileSelection,
     offset: Entity<InputState>,
     advance: bool,
     layers: Entity<InputState>,
@@ -28,8 +29,10 @@ impl AdjustPage {
         let offset = cx.new(|cx| InputState::new(window, cx).default_value("10.5"));
         // 偏移量变化时刷新底部的操作说明
         cx.observe(&offset, |_, _, cx| cx.notify()).detach();
+        let mut files = FileSelection::tree(dir.clone());
+        files.set_files(super::scan(&dir, jobs::ALL_FORMATS));
         Self {
-            files: super::scan(&dir, jobs::ALL_FORMATS),
+            files,
             dir,
             offset,
             advance: false,
@@ -41,8 +44,14 @@ impl AdjustPage {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.files = super::scan(&self.dir, jobs::ALL_FORMATS);
+        self.files.set_files(super::scan(&self.dir, jobs::ALL_FORMATS));
         cx.notify();
+    }
+
+    fn set_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.files.set_root(dir.clone());
+        self.dir = dir;
+        self.refresh(cx);
     }
 
     fn offset_secs(&self, cx: &Context<Self>) -> Option<f64> {
@@ -56,13 +65,15 @@ impl AdjustPage {
     }
 
     fn summary(&self, cx: &Context<Self>) -> String {
+        let selected = self.files.selected_count();
         match self.offset_secs(cx) {
             _ if self.files.is_empty() => "当前目录中没有字幕文件".into(),
+            _ if selected == 0 => "请至少勾选一个文件".into(),
             Some(secs) => format!(
-                "将 {} 个文件{} {} 秒，并覆盖原文件",
-                self.files.len(),
+                "将 {selected} 个文件{} {} 秒，并覆盖原文件{}",
                 if self.advance { "提前" } else { "延后" },
-                secs.abs()
+                secs.abs(),
+                super::excluded_note(self.files.len() - selected)
             ),
             None => "请输入有效的时间偏移量".into(),
         }
@@ -78,6 +89,10 @@ impl AdjustPage {
         if self.files.is_empty() {
             return notify_error("当前目录中没有找到字幕文件", window, cx);
         }
+        let files = self.files.selected();
+        if files.is_empty() {
+            return notify_error("请至少勾选一个文件", window, cx);
+        }
 
         let styles = self
             .styles
@@ -89,7 +104,6 @@ impl AdjustPage {
             .collect();
         let filter = jobs::selection(layers, styles, self.skip_comments);
         let shift = Shift::from_secs(if self.advance { -offset } else { offset });
-        let files = self.files.clone();
 
         self.running = true;
         cx.notify();
@@ -97,6 +111,7 @@ impl AdjustPage {
             window,
             cx,
             false,
+            Some(self.dir.clone()),
             move || jobs::adjust(&files, shift, &*filter),
             |this, _, cx| {
                 this.running = false;
@@ -108,19 +123,20 @@ impl AdjustPage {
 
 impl Render for AdjustPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = super::selection_list(
+            "adjust-files",
+            &self.files,
+            "该目录及子目录中没有 ASS / SSA / SRT 文件",
+            cx,
+            |this: &mut Self| &mut this.files,
+        );
         let body = v_flex()
             .gap_4()
             .child(dir_section(
                 "adjust-dir",
                 &self.dir,
-                &self.files,
-                "该目录下没有 ASS / SSA / SRT 文件",
-                cx.listener(|_, _, _, cx| {
-                    super::pick_dir(cx, |this: &mut Self, dir, cx| {
-                        this.dir = dir;
-                        this.refresh(cx);
-                    })
-                }),
+                list,
+                cx.listener(|_, _, _, cx| super::pick_dir(cx, |this: &mut Self, dir, cx| this.set_dir(dir, cx))),
                 cx.listener(|this, _, _, cx| this.refresh(cx)),
                 cx,
             ))
@@ -165,13 +181,13 @@ impl Render for AdjustPage {
             );
 
         let summary = div()
-            .when(!self.files.is_empty(), |d| d.text_color(cx.theme().foreground))
+            .when(self.files.selected_count() > 0, |d| d.text_color(cx.theme().foreground))
             .child(self.summary(cx));
 
         super::accept_drop(
             page(
                 "时间轴调整",
-                "批量平移目录中所有字幕的时间轴（不含子目录），也可以把文件夹拖进窗口。处理后会覆盖原文件，建议先备份。",
+                "批量平移勾选的字幕的时间轴，子目录中的文件需勾选后才会处理；也可以把文件夹拖进窗口。处理后会覆盖原文件，建议先备份。",
                 body,
                 summary,
                 action_button("run-adjust", "开始处理", self.running)
@@ -182,8 +198,7 @@ impl Render for AdjustPage {
             |this: &mut Self, paths, cx| {
                 if let Some(dir) = super::dropped_dir(paths) {
                     super::workdir::save_last_dir(&dir);
-                    this.dir = dir;
-                    this.refresh(cx);
+                    this.set_dir(dir, cx);
                 }
             },
         )
