@@ -1,0 +1,12 @@
+[package]
+name = "subtitle-core"
+description = "SRT / ASS / SSA 字幕的解析、时间轴变换与格式转换"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chardetng = "0.1"
+encoding_rs = "0.8"
+thiserror = "2"

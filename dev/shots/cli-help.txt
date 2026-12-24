@@ -1,0 +1,4 @@
+# 打开命令行帮助弹窗
+click label:命令行帮助
+wait 500
+shot 5-cli-help

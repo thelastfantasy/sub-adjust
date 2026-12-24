@@ -1,0 +1,122 @@
+# 构建并打包各平台发布产物。
+# - 由 create-release.yml 调用（正式发布，Windows 产物会签名）
+# - 也可在 Actions 页面手动运行，或在打包相关文件变动时自动运行，产物作为 artifact 下载，用于发布前验证
+name: Package
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      sign:
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号（只用于文件名）
+        type: string
+        default: dev
+  push:
+    paths:
+      - .github/workflows/package.yml
+      - .github/scripts/**
+      - assets/**
+      - crates/sub-adjust/Cargo.toml
+      - crates/sub-adjust/build.rs
+      - .cargo/config.toml
+
+env:
+  CARGO_TERM_COLOR: always
+  VERSION: ${{ inputs.version || 'dev' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
+          # Universal：arm64 与 x86_64 合并为一个 .app
+          - os: macos-latest
+            target: universal-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+          # 较旧的 Ubuntu 构建，产物可在更多发行版（glibc 2.35+）上运行
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            rust_targets: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # 正式发布且配置了 SIGNPATH_API_TOKEN 时才对 Windows 产物签名
+      SIGN: ${{ inputs.sign && secrets.SIGNPATH_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          .github/scripts/install-linux-deps.sh
+          sudo apt-get install -y --no-install-recommends patchelf
+          sudo curl -fsSL -o /usr/local/bin/appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$(uname -m).AppImage"
+          sudo chmod +x /usr/local/bin/appimagetool
+      - name: Install cargo-deb
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-${{ matrix.target }}
+      - name: Build
+        shell: bash
+        run: |
+          IFS=, read -ra targets <<<"${{ matrix.rust_targets }}"
+          for t in "${targets[@]}"; do
+            cargo build --release --locked -p sub-adjust --target "$t"
+          done
+
+      # ---- Windows 代码签名（SignPath Foundation，见 .signpath/README.md）----
+      - name: Upload unsigned executables
+        id: upload-unsigned
+        if: runner.os == 'Windows' && env.SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/sub-adjust.exe
+            target/${{ matrix.target }}/release/sub-adjust-cli.exe
+      - name: Sign executables
+        if: runner.os == 'Windows' && env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'sub-adjust' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          # 开源签名需要人工审批，留足时间
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+      - name: Use signed executables
+        if: runner.os == 'Windows' && env.SIGN == 'true'
+        shell: bash
+        run: cp -f signed/sub-adjust.exe signed/sub-adjust-cli.exe target/${{ matrix.target }}/release/
+
+      - name: Package
+        shell: bash
+        run: .github/scripts/package.sh ${{ matrix.target }} "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*

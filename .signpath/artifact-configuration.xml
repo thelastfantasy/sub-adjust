@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath 项目中使用的 Artifact Configuration（复制到 SignPath 网页端）。
+     release workflow 上传的 artifact 是包含两个 exe 的 zip。 -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="sub-adjust.exe">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="sub-adjust-cli.exe">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

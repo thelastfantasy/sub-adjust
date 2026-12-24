@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=sub-adjust
+Name[zh_CN]=字幕工具箱
+GenericName=Subtitle Tools
+GenericName[zh_CN]=字幕工具
+Comment=Shift subtitle timing, convert SRT to ASS, convert frame rates
+Comment[zh_CN]=字幕时间轴调整、SRT 转 ASS、帧率转换
+Exec=sub-adjust
+Icon=sub-adjust
+Terminal=false
+Categories=AudioVideo;Video;Utility;
+Keywords=subtitle;srt;ass;ssa;字幕;

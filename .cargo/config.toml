@@ -1,0 +1,6 @@
+# Windows MSVC：静态链接 C 运行库，发布的 exe 不依赖 vcruntime140.dll。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

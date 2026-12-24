@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#4338ca"/>
+    </linearGradient>
+  </defs>
+  <!-- 底板 -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+  <!-- 画面 -->
+  <rect x="184" y="236" width="656" height="460" rx="64" fill="none" stroke="#ffffff" stroke-width="48" opacity="0.35"/>
+  <!-- 字幕条 -->
+  <rect x="264" y="502" width="300" height="56" rx="28" fill="#ffffff"/>
+  <rect x="600" y="502" width="160" height="56" rx="28" fill="#ffffff" opacity="0.75"/>
+  <rect x="344" y="590" width="336" height="56" rx="28" fill="#ffffff" opacity="0.9"/>
+  <!-- 时钟角标 -->
+  <circle cx="736" cy="736" r="150" fill="#f59e0b" stroke="#4338ca" stroke-width="32"/>
+  <path d="M736 666 V736 L786 768" fill="none" stroke="#ffffff" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

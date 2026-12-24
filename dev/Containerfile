@@ -1,0 +1,24 @@
+# Linux 开发 / 预览环境：编译 GUI 所需的系统库 + 虚拟显示，用于无桌面环境下截图预览界面。
+#   podman build -t sub-adjust-dev -f dev/Containerfile dev
+FROM docker.io/library/rust:1-trixie
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        pkg-config clang \
+        libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev \
+        libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+        libssl-dev libzstd-dev libvulkan-dev \
+        xvfb xdotool imagemagick librsvg2-bin icnsutils mesa-vulkan-drivers libvulkan1 vulkan-tools \
+        fonts-noto-cjk fonts-noto-color-emoji \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN rustup component add rustfmt clippy
+
+# Linux 打包工具（与 release workflow 一致）
+RUN apt-get update && apt-get install -y --no-install-recommends patchelf dpkg-dev file \
+    && rm -rf /var/lib/apt/lists/* \
+    && cargo install cargo-deb --locked \
+    && curl -fsSL -o /usr/local/bin/appimagetool \
+        https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+    && chmod +x /usr/local/bin/appimagetool
+
+WORKDIR /work

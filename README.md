@@ -1,31 +1,128 @@
 # About
-字幕时间戳批量调整工具&srt转ass字幕工具，各种文本编码处理起来太麻烦所以只支持UTF-8（有无BOM无所谓），编码错误会报错，省略了麻烦的选择文件功能，程序放到哪就自动针对该目录下的字幕文件进行操作。
 
-功能没sushi强大，但是主打一个轻巧、快速、简单。
+字幕时间轴批量调整 & SRT 转 ASS & 帧率转换工具。纯 Rust 实现，界面基于 [GPUI](https://www.gpui.rs/) / [gpui-kit](https://gpui-kit.com)，支持 Windows、macOS（Intel / Apple Silicon）、Linux。
 
-# 说明
-解压后如果是首次运行，执行对应平台的install_dependencies_once.bat (Windows) 或 install_dependencies_once.sh (Linux & MacOS) 即可简单安装依赖工具。
+功能没 sushi 强大，但是主打一个轻巧、快速、简单：程序放到哪就自动针对该目录下的字幕文件进行操作，省去了挑选文件的步骤（也可以在界面里更改目录，规则见[默认目录](#默认目录)）。
 
-运行各个start_xxx.bat (Windows) 或 start_xxx.sh (Linux & MacOS) 即可启动对应工具的GUI版本。
-sub_adjust命令行版本帮助请点击GUI界面右下角按钮查阅。
+支持 SRT、ASS、SSA。读入时自动识别编码（UTF-8 / UTF-16 / GBK / Big5 等），写回时保持原文件的编码、BOM 和换行风格。
 
-<font color="red">两款工具均只支持UTF-8编码字幕文件。</font>
+# 下载
 
-sub_adjust: 
-调轴工具，支持srt、ass、ssa三种格式，支持批量操作（默认读取程序目录下的字幕文件，不含子目录），可双击GUI运行亦可命令行运行。
-命令行版本帮助请点击GUI界面右下角。
+到 [Releases](https://github.com/thelastfantasy/sub-adjust/releases) 下载对应平台的文件：
 
-sub_converter:
-srt转ass字幕工具，支持批量操作（默认读取程序目录下的字幕文件，不含子目录），可使用自定义元数据，目前仅可GUI运行。
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| Windows x64 | `sub-adjust_vX.Y.Z_windows-x64.zip` | 解压即用 |
+| macOS（Apple Silicon / Intel 通用） | `sub-adjust_vX.Y.Z_macos-universal.dmg` | 打开后把 `sub-adjust.app` 拖到「应用程序」 |
+| Linux x64 / arm64 | `sub-adjust_vX.Y.Z_linux-x86_64.AppImage` / `linux-aarch64.AppImage` | 单文件，`chmod +x` 后双击运行 |
+| Linux x64 / arm64（Debian / Ubuntu） | `sub-adjust_vX.Y.Z_linux-amd64.deb` / `linux-arm64.deb` | `sudo apt install ./sub-adjust_*.deb`，带菜单项与图标 |
+| Linux x64 / arm64 | `sub-adjust_vX.Y.Z_linux-x64.tar.gz` / `linux-arm64.tar.gz` | 解压即用 |
 
-timecode_converter:
-字幕时间轴转换工具，支持srt、ass、ssa三种格式，支持选取文件操作，可双击GUI运行。选择或输入源字幕匹配的视频的对应帧率，然后选择想要匹配的目标视频的帧率，即可转换时间轴。
+## Windows
 
-# 为什么不提供编译好的可执行文件？
-编译后太大了，可以尝试自行编译
+包中有两个程序：双击 `sub-adjust.exe` 打开图形界面（不会出现控制台窗口）；在 cmd / PowerShell 中输入 `sub-adjust ...` 时会自动运行同目录的 `sub-adjust.com`（命令行版），终端会正常等待并显示输出，退出码、管道、重定向都可正常使用。建议把解压目录加入 `PATH`。
 
-编译步骤：
-1. 安装Git并克隆本项目源码
-2. 执行install_dependencies_once.bat (Windows) 或 install_dependencies_once.sh (Linux & MacOS) 安装Python等依赖工具
-3. 安装pyinstaller: `pip install -U pyinstaller`
-4. 在项目目录下执行 `pyinstaller -w --onefile sub_adjust.py` ， `pyinstaller -w --onefile sub_converter.py` 即可在`./dist`目录下生成可执行文件
+## macOS
+
+程序没有经过 Apple 公证（需要付费开发者账号），首次打开时系统会提示「无法验证是否包含恶意软件」。放行一次后即可正常使用（每次更新版本后需重新放行），任选一种方法：
+
+- **macOS 15 及以后**：打开「系统设置 → 隐私与安全性」，在页面底部找到 sub-adjust 的提示，点击「仍要打开」并确认；
+- **macOS 14 及以前**：在 Finder 中按住 Control 点按 `sub-adjust.app`，选择「打开」，再在弹窗中点击「打开」；
+- **终端**：`xattr -dr com.apple.quarantine /Applications/sub-adjust.app`
+
+## Linux
+
+依赖系统的 Vulkan 驱动（大多数发行版默认已安装 Mesa）。AppImage 在部分较新的发行版上需要安装 `libfuse2`（或以 `--appimage-extract-and-run` 参数运行）。
+
+## 默认目录
+
+程序启动时会自动选择要处理的目录，也可以在界面中随时更改：
+
+- 在终端中启动，或在 Windows 上双击 exe：当前目录（即程序所在目录）；
+- 放在普通文件夹中的 macOS `.app`、Linux AppImage：程序所在的文件夹；
+- 安装到「应用程序」、通过 deb 安装等：上次选择的目录，首次使用时为「下载」文件夹（Linux 为主目录）。
+
+# 功能
+
+双击运行进入图形界面，三个功能分别在三个标签页中：
+
+**时间轴调整**：将目录中所有字幕（不含子目录）的时间轴整体延后或提前。ASS/SSA 可以只调整指定图层、指定样式，也可以选择不调整注释行。**会覆盖原文件**，建议先备份。
+
+**SRT 转 ASS**：将目录中的 SRT 转换为 `文件名.converted.ass`。可编辑 ASS 元数据模板，`{filename}` 会被替换为文件名；对白使用的样式：只有一个样式时用它，否则优先用名称含 `default` 的样式，都没有则用第一个。SRT 中的 `<i> <b> <u> <s> <font color>` 和 `{\anN}` 会转换为对应的 ASS 标签，多行字幕以 `\N` 换行。
+
+**帧率转换**：选择字幕文件，填写源字幕对应的视频帧率和目标视频帧率，按比例换算时间轴。原文件保留，结果另存为 `原文件名.目标帧率-converted.扩展名`。
+
+## 命令行
+
+带参数运行即为命令行模式，不指定文件时作用于当前目录。完整说明见 `sub-adjust --help`，图形界面左下角的「命令行帮助」也会显示同样的内容。
+
+```sh
+# 将当前目录下所有字幕提前 2.5 秒
+sub-adjust --offset -2.5
+
+# 只调整图层 0 和 1 / 只调整指定样式 / 不调整注释行
+sub-adjust --offset -2.5 --layers 0,1 example.ass
+sub-adjust --offset 3 --styles Default,Sign --skip-comments
+
+# SRT 转 ASS，可指定模板文件
+sub-adjust convert --template template.txt
+
+# 23.976fps 的字幕转换为 25fps
+sub-adjust fps --from 23.976 --to 25 example.ass example.srt
+
+# 完整帮助
+sub-adjust --help
+```
+
+## Aegisub 脚本
+
+`sub_adjust.lua` 是配合 Aegisub 自动化功能使用的批量调轴脚本，用法见脚本内注释。
+
+# 代码签名策略
+
+Windows 版本的免费代码签名由 [SignPath.io](https://signpath.io) 提供，证书由 [SignPath Foundation](https://signpath.org) 颁发（申请中，通过后的版本开始签名）。
+
+- 提交者与审核者：[thelastfantasy](https://github.com/thelastfantasy)
+- 签名审批者：[thelastfantasy](https://github.com/thelastfantasy)
+
+签名的程序均由本仓库的 GitHub Actions 从源码构建（见 `.github/workflows/create-release.yml`）。
+
+隐私说明：本程序不会向任何网络系统传输信息，除非用户主动操作（例如点击「反馈问题」打开 GitHub 页面）。
+
+# 开发
+
+```
+crates/
+├─ subtitle-core/   字幕解析、时间轴变换、格式转换（不依赖 GUI，可单独使用）
+└─ sub-adjust/      命令行 + 图形界面
+```
+
+`subtitle-core` 中的核心抽象：
+
+- `Event` / `Document`：一条字幕 / 一个字幕文件的能力（时间、文本、图层、样式……），SRT 与 ASS/SSA 各自实现，算法只针对 trait 编写一次；
+- `Transform`：时间点映射（`Shift` 平移、`Rescale` 帧率换算），可用 `then` 组合；
+- `Filter`：选择要处理的字幕（`layers`、`styles`、`not_comment`），可用 `and` / `or` / `not` 组合，闭包也可直接使用；
+- `RichText`：与格式无关的字幕文本（文字、换行、样式标签），SRT 与 ASS 各自负责解析与输出；
+- `Converter`：基于以上抽象的格式转换（`ToAss`、`ToSrt`）。
+
+ASS/SSA 的字段按文件自身的 `Format:` 行解析，不依赖字段顺序；未修改的内容写回时与原文件逐字节一致。
+
+```sh
+cargo test --workspace     # 测试
+cargo run -p sub-adjust    # 启动界面
+```
+
+Linux 编译需要的系统库见 `.github/scripts/install-linux-deps.sh`。
+
+### 远程 / 无桌面环境预览界面
+
+`dev/` 下提供了一个 podman 容器环境（含 GUI 编译依赖、虚拟显示和软件渲染），可以在没有桌面的远程机器上编译并截图：
+
+```sh
+podman build -t sub-adjust-dev -f dev/Containerfile dev   # 首次
+dev/run.sh cargo test --workspace                         # 在容器中执行任意命令
+dev/run.sh dev/screenshot.sh                              # 截取三个页面 → target/screenshots/
+dev/run.sh dev/screenshot.sh dev/shots/adjust-run.txt     # 按脚本操作界面后截图
+```
+
+截图脚本借助 gpui-kit 的 driver（`preview` feature，仅 debug 构建生效）按文字点击界面元素，操作序列的写法见 `dev/shots/` 下的示例。

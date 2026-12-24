@@ -1,0 +1,5 @@
+# 执行一次时间轴调整，截取完成通知
+click label:提前
+click label:开始处理
+wait 800
+shot 4-adjust-done
