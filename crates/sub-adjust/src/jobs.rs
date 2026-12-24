@@ -114,6 +114,33 @@ pub fn scan_dir(dir: &Path, formats: &[Format]) -> std::io::Result<Vec<PathBuf>>
     Ok(files)
 }
 
+/// 递归扫描的最大深度，防止符号链接形成环时无限递归。
+const MAX_SCAN_DEPTH: usize = 16;
+
+/// 递归列出目录及其子目录中指定格式的字幕文件，按路径排序。
+/// 跳过隐藏目录（以 `.` 开头，如 `.git`）；无法读取的子目录忽略，根目录无法读取时返回错误。
+pub fn scan_tree(dir: &Path, formats: &[Format]) -> std::io::Result<Vec<PathBuf>> {
+    fn walk(dir: &Path, formats: &[Format], depth: usize, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+            if path.is_dir() {
+                if !hidden && depth < MAX_SCAN_DEPTH {
+                    let _ = walk(&path, formats, depth + 1, out);
+                }
+            } else if path.is_file() && Format::from_path(&path).is_some_and(|f| formats.contains(&f)) {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, formats, 0, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
 pub const ALL_FORMATS: &[Format] = &[Format::Srt, Format::Ass, Format::Ssa];
 
 /// 由界面 / 命令行的选项组合出筛选器。
@@ -252,6 +279,29 @@ mod tests {
                 .contains("0:00:00.75,0:00:01.25")
         );
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scan_tree_recurses_and_skips_hidden() {
+        let dir = tempdir("tree");
+        for sub in ["S1/extra", ".git", "empty"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        for name in ["a.ass", "notes.txt", "S1/b.srt", "S1/extra/c.ssa", ".git/d.srt"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        assert_eq!(
+            scan_tree(&dir, ALL_FORMATS).unwrap(),
+            [dir.join("S1/b.srt"), dir.join("S1/extra/c.ssa"), dir.join("a.ass")]
+        );
+        assert_eq!(scan_tree(&dir, &[Format::Srt]).unwrap(), [dir.join("S1/b.srt")]);
+        assert_eq!(
+            scan_dir(&dir, ALL_FORMATS).unwrap(),
+            [dir.join("a.ass")],
+            "scan_dir 仍不含子目录"
+        );
+        assert!(scan_tree(&dir.join("missing"), ALL_FORMATS).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -1,0 +1,7 @@
+# 文件树：默认状态 → 展开 Season 2、全选、取消其中一个文件（文件夹变为半选）
+shot 9-tree-default
+click label:"展开 Season 2"
+click label:全选
+click label:"[示例字幕组] 妖兽都市 S2 - 03 [1080p].ass"
+wait 300
+shot 10-tree-expanded

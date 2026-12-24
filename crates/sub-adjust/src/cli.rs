@@ -18,6 +18,9 @@ const EXAMPLES: &str = "\
   # 只调整图层 0 和 1
   sub-adjust --offset -2.5 --layers 0,1 example.ass
 
+  # 包含子目录，将所有字幕延后 1.5 秒
+  sub-adjust --offset 1.5 -r
+
   # 将多个字幕文件延后 3 秒
   sub-adjust --offset 3 example.ass example.srt
 
@@ -58,6 +61,10 @@ pub struct AdjustArgs {
     #[arg(long, requires = "offset")]
     pub skip_comments: bool,
 
+    /// 未指定文件时，同时处理子目录中的字幕
+    #[arg(short = 'r', long, requires = "offset")]
+    pub recursive: bool,
+
     /// 要处理的字幕文件
     #[arg(value_name = "FILES", requires = "offset")]
     pub inputs: Vec<PathBuf>,
@@ -70,6 +77,10 @@ pub enum Command {
         /// ASS 元数据模板文件，{filename} 会被替换为文件名；默认使用内置模板
         #[arg(long, value_name = "FILE")]
         template: Option<PathBuf>,
+
+        /// 未指定文件时，同时转换子目录中的 SRT
+        #[arg(short = 'r', long)]
+        recursive: bool,
 
         /// 要转换的 SRT 文件
         #[arg(value_name = "FILES")]
@@ -144,12 +155,13 @@ fn localize(cmd: clap::Command) -> clap::Command {
         })
 }
 
-fn files_or_cwd(inputs: Vec<PathBuf>, formats: &[Format]) -> anyhow::Result<Vec<PathBuf>> {
+fn files_or_cwd(inputs: Vec<PathBuf>, formats: &[Format], recursive: bool) -> anyhow::Result<Vec<PathBuf>> {
     if !inputs.is_empty() {
         return Ok(inputs);
     }
     let cwd = std::env::current_dir()?;
-    let files = jobs::scan_dir(&cwd, formats).with_context(|| format!("无法读取目录 {}", cwd.display()))?;
+    let scan = if recursive { jobs::scan_tree } else { jobs::scan_dir };
+    let files = scan(&cwd, formats).with_context(|| format!("无法读取目录 {}", cwd.display()))?;
     if files.is_empty() {
         bail!("当前目录中没有找到字幕文件");
     }
@@ -158,14 +170,18 @@ fn files_or_cwd(inputs: Vec<PathBuf>, formats: &[Format]) -> anyhow::Result<Vec<
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
     let report = match cli.command {
-        Some(Command::Convert { template, inputs }) => {
+        Some(Command::Convert {
+            template,
+            inputs,
+            recursive,
+        }) => {
             let template = match template {
                 Some(path) => {
                     std::fs::read_to_string(&path).with_context(|| format!("无法读取模板 {}", path.display()))?
                 }
                 None => subtitle_core::convert::DEFAULT_TEMPLATE.to_owned(),
             };
-            jobs::convert(&files_or_cwd(inputs, &[Format::Srt])?, &template)
+            jobs::convert(&files_or_cwd(inputs, &[Format::Srt], recursive)?, &template)
         }
         Some(Command::Fps { from, to, inputs }) => {
             if from <= 0.0 || to <= 0.0 {
@@ -181,7 +197,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                 Layers::parse(args.layers.as_deref().unwrap_or("all")).context("图层号必须是逗号分隔的整数")?;
             let selection = jobs::selection(layers, args.styles, args.skip_comments);
             jobs::adjust(
-                &files_or_cwd(args.inputs, jobs::ALL_FORMATS)?,
+                &files_or_cwd(args.inputs, jobs::ALL_FORMATS, args.recursive)?,
                 Shift::from_secs(offset),
                 &*selection,
             )
@@ -234,6 +250,12 @@ mod tests {
         assert_eq!(cli.adjust.offset, Some(-2.5));
         assert_eq!(cli.adjust.inputs, [PathBuf::from("a.ass")]);
         assert_eq!(parse(&["-t", "3"]).unwrap().adjust.offset, Some(3.0));
+        assert!(parse(&["-t", "3", "-r"]).unwrap().adjust.recursive);
+        assert!(parse(&["-r"]).is_err(), "-r 需要 --offset");
+        assert!(matches!(
+            parse(&["convert", "--recursive"]).unwrap().command,
+            Some(Command::Convert { recursive: true, .. })
+        ));
     }
 
     #[test]

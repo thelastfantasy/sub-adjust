@@ -9,20 +9,23 @@ use gpui_kit::{Context, Entity, Window, div, px};
 use subtitle_core::Format;
 use subtitle_core::convert::DEFAULT_TEMPLATE;
 
+use super::selection::FileSelection;
 use super::{action_button, dir_section, notify_error, page, section};
 use crate::jobs;
 
 pub struct ConvertPage {
     dir: PathBuf,
-    files: Vec<PathBuf>,
+    files: FileSelection,
     template: Entity<TextareaState>,
     running: bool,
 }
 
 impl ConvertPage {
     pub fn new(dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut files = FileSelection::tree(dir.clone());
+        files.set_files(super::scan(&dir, &[Format::Srt]));
         Self {
-            files: super::scan(&dir, &[Format::Srt]),
+            files,
             dir,
             template: cx.new(|cx| TextareaState::new(window, cx).default_value(DEFAULT_TEMPLATE)),
             running: false,
@@ -30,22 +33,32 @@ impl ConvertPage {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.files = super::scan(&self.dir, &[Format::Srt]);
+        self.files.set_files(super::scan(&self.dir, &[Format::Srt]));
         cx.notify();
+    }
+
+    fn set_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.files.set_root(dir.clone());
+        self.dir = dir;
+        self.refresh(cx);
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files.is_empty() {
             return notify_error("当前目录中没有找到 SRT 文件", window, cx);
         }
+        let files = self.files.selected();
+        if files.is_empty() {
+            return notify_error("请至少勾选一个文件", window, cx);
+        }
         let template = self.template.read(cx).value().to_string();
-        let files = self.files.clone();
         self.running = true;
         cx.notify();
         super::run_in_background(
             window,
             cx,
             true,
+            Some(self.dir.clone()),
             move || jobs::convert(&files, &template),
             |this, _, _| this.running = false,
         );
@@ -79,34 +92,41 @@ impl Render for ConvertPage {
                 .child(div().h(px(220.)).child(Textarea::new(&self.template).h_full())),
         );
 
+        let list = super::selection_list(
+            "convert-files",
+            &self.files,
+            "该目录及子目录中没有 SRT 文件",
+            cx,
+            |this: &mut Self| &mut this.files,
+        );
         let body = v_flex()
             .gap_4()
             .child(dir_section(
                 "convert-dir",
                 &self.dir,
-                &self.files,
-                "该目录下没有 SRT 文件",
-                cx.listener(|_, _, _, cx| {
-                    super::pick_dir(cx, |this: &mut Self, dir, cx| {
-                        this.dir = dir;
-                        this.refresh(cx);
-                    })
-                }),
+                list,
+                cx.listener(|_, _, _, cx| super::pick_dir(cx, |this: &mut Self, dir, cx| this.set_dir(dir, cx))),
                 cx.listener(|this, _, _, cx| this.refresh(cx)),
                 cx,
             ))
             .child(template_section);
 
+        let selected = self.files.selected_count();
         let summary = if self.files.is_empty() {
             "当前目录中没有 SRT 文件".to_owned()
+        } else if selected == 0 {
+            "请至少勾选一个文件".to_owned()
         } else {
-            format!("将 {} 个 SRT 转换为「文件名.converted.ass」", self.files.len())
+            format!(
+                "将 {selected} 个 SRT 转换为「文件名.converted.ass」{}",
+                super::excluded_note(self.files.len() - selected)
+            )
         };
 
         super::accept_drop(
             page(
                 "SRT 转 ASS",
-                "将目录中的 SRT 字幕转换为 ASS，斜体、粗体、颜色、定位等标签会一并转换。也可以把文件夹拖进窗口。",
+                "将勾选的 SRT 字幕转换为 ASS，斜体、粗体、颜色、定位等标签会一并转换；子目录中的文件需勾选后才会处理。也可以把文件夹拖进窗口。",
                 body,
                 summary,
                 action_button("run-convert", "开始转换", self.running)
@@ -117,8 +137,7 @@ impl Render for ConvertPage {
             |this: &mut Self, paths, cx| {
                 if let Some(dir) = super::dropped_dir(paths) {
                     super::workdir::save_last_dir(&dir);
-                    this.dir = dir;
-                    this.refresh(cx);
+                    this.set_dir(dir, cx);
                 }
             },
         )

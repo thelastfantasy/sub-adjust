@@ -5,19 +5,24 @@
 mod adjust;
 mod convert;
 mod fps;
+mod selection;
 mod workdir;
 
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarMode};
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
@@ -26,6 +31,7 @@ use gpui_kit::{
 use subtitle_core::Format;
 
 use crate::jobs::{self, Report};
+use selection::{Check, FileSelection, Row};
 
 const ISSUES_URL: &str = "https://github.com/thelastfantasy/sub-adjust/issues";
 
@@ -39,7 +45,10 @@ gpui_kit::assets::icon_assets!(
         Gauge,
         Files,
         RotateCcw,
-        SquareTerminal
+        SquareTerminal,
+        Folder,
+        ChevronRight,
+        ChevronDown
     ]
 );
 
@@ -65,6 +74,8 @@ impl gpui_kit::AssetSource for AppAssets {
 pub fn run() {
     gpui_kit::application().with_assets(AppAssets).run(|cx| {
         gpui_kit::init(cx);
+        // 内容可滚动时始终显示（细）滚动条，而不是只在滚动时短暂出现
+        Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
         let bounds = Bounds::centered(None, size(px(880.), px(640.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -239,8 +250,8 @@ fn page(
                 .id("page-body")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .child(v_flex().px_6().pb_4().gap_4().child(body)),
+                .child(v_flex().px_6().pb_4().gap_4().child(body))
+                .overflow_y_scrollbar(),
         )
         .child(
             h_flex()
@@ -282,13 +293,13 @@ fn dropped_dir(paths: &[PathBuf]) -> Option<PathBuf> {
     }
 }
 
-/// 拖入路径中的字幕文件：文件按扩展名筛选，文件夹取其中的字幕（不含子目录）。
+/// 拖入路径中的字幕文件：文件按扩展名筛选，文件夹取其中的字幕（不含子目录，避免一次加入过多文件）。
 fn dropped_subtitles(paths: &[PathBuf]) -> Vec<PathBuf> {
     paths
         .iter()
         .flat_map(|p| {
             if p.is_dir() {
-                scan(p, jobs::ALL_FORMATS)
+                jobs::scan_dir(p, jobs::ALL_FORMATS).unwrap_or_default()
             } else if Format::from_path(p).is_some() {
                 vec![p.clone()]
             } else {
@@ -336,41 +347,43 @@ fn format_tag(path: &Path) -> Tag {
 /// 文件列表中的一行：文件，以及可选的说明（如失败原因）。
 struct FileRow {
     path: PathBuf,
+    /// 显示的名称：位于 `root` 下时为相对路径（如 `SP/SP01.srt`），否则为文件名。
+    label: SharedString,
     detail: Option<SharedString>,
 }
 
-impl From<&PathBuf> for FileRow {
-    fn from(path: &PathBuf) -> Self {
+impl FileRow {
+    fn new(path: &Path, root: Option<&Path>) -> Self {
+        let label = root.and_then(|r| path.strip_prefix(r).ok()).map_or_else(
+            || jobs::display_name(path),
+            |rel| rel.to_string_lossy().replace('\\', "/"),
+        );
         Self {
-            path: path.clone(),
+            path: path.to_path_buf(),
+            label: label.into(),
             detail: None,
         }
     }
 }
 
-/// 文件列表：带边框的列表框，每行为格式标签 + 文件名（+ 说明），内容多时可滚动；为空时显示提示。
-fn file_list(id: &'static str, files: &[PathBuf], empty: &'static str, cx: &App) -> AnyElement {
-    file_rows(id, files.iter().map(FileRow::from).collect(), empty, 190., cx)
+/// 超过这么多行时列表切换为紧凑样式（行距、字号、标签都收窄）。
+const COMPACT_ROWS: usize = 8;
+
+/// 文件列表：带边框的列表框，每行为格式标签 + 文件名（+ 说明），内容多时可滚动。
+fn file_list(id: &'static str, files: &[PathBuf], root: Option<&Path>, cx: &App) -> AnyElement {
+    file_rows(id, files.iter().map(|f| FileRow::new(f, root)).collect(), "", 190., cx)
 }
 
 fn file_rows(id: &'static str, rows: Vec<FileRow>, empty: &'static str, max_h: f32, cx: &App) -> AnyElement {
     if rows.is_empty() {
-        return h_flex()
-            .py_4()
-            .justify_center()
-            .gap_2()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(IconName::Info).small())
-            .child(empty)
-            .into_any_element();
+        return empty_hint(empty, cx);
     }
     let border = cx.theme().border;
     let muted = cx.theme().muted_foreground;
+    let compact = rows.len() > COMPACT_ROWS;
     div()
         .id(id)
         .max_h(px(max_h))
-        .overflow_y_scroll()
         .rounded_md()
         .border_1()
         .border_color(border)
@@ -378,23 +391,214 @@ fn file_rows(id: &'static str, rows: Vec<FileRow>, empty: &'static str, max_h: f
         .child(v_flex().children(rows.into_iter().enumerate().map(move |(i, row)| {
             v_flex()
                 .px_3()
-                .py_1p5()
+                .map(|d| if compact { d.py_0p5() } else { d.py_1p5() })
                 .gap_0p5()
                 .when(i > 0, |d| d.border_t_1().border_color(border))
                 .child(
-                    h_flex().gap_2().child(format_tag(&row.path).xsmall()).child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .truncate()
-                            .child(SharedString::from(jobs::display_name(&row.path))),
-                    ),
+                    h_flex()
+                        .gap_2()
+                        .child(format_tag(&row.path).xsmall())
+                        .child(name_text(row.label, compact)),
                 )
                 .when_some(row.detail, |d, detail| {
                     d.child(div().text_xs().text_color(muted).whitespace_normal().child(detail))
                 })
         })))
+        .overflow_y_scrollbar()
+        .into_any_element()
+}
+
+/// 操作说明中"已排除"的部分，没有排除时为空。
+fn excluded_note(excluded: usize) -> String {
+    if excluded == 0 {
+        String::new()
+    } else {
+        format!("（未勾选 {excluded} 个）")
+    }
+}
+
+/// 列表为空时的提示。
+fn empty_hint(text: &'static str, cx: &App) -> AnyElement {
+    h_flex()
+        .py_4()
+        .justify_center()
+        .gap_2()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(IconName::Info).small())
+        .child(text)
+        .into_any_element()
+}
+
+/// 文件名：占满剩余宽度，过长时截断；紧凑模式用小一号的字。
+fn name_text(name: impl Into<SharedString>, compact: bool) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .map(|d| if compact { d.text_xs() } else { d.text_sm() })
+        .child(name.into())
+}
+
+/// 可勾选的文件列表：顶部为全选与计数，树形模式下文件夹可展开 / 折叠，
+/// 勾选文件夹即勾选其下所有文件。`get` 取出页面中的勾选状态。
+fn selection_list<V: 'static>(
+    id: &'static str,
+    sel: &FileSelection,
+    empty: &'static str,
+    cx: &mut Context<V>,
+    get: fn(&mut V) -> &mut FileSelection,
+) -> AnyElement {
+    if sel.is_empty() {
+        return empty_hint(empty, cx);
+    }
+    let border = cx.theme().border;
+    let muted = cx.theme().muted_foreground;
+    let rows = sel.rows();
+    let compact = rows.len() > COMPACT_ROWS;
+    let eid = |kind: &str, i: usize| SharedString::from(format!("{id}-{kind}-{i}"));
+    let indent = |depth: usize| px(12. + depth as f32 * 20.);
+    let sized = |cb: Checkbox| if compact { cb.xsmall() } else { cb.small() };
+
+    let all = sel.check();
+    let header = h_flex()
+        .px_3()
+        .py_1()
+        .gap_2()
+        .justify_between()
+        .border_b_1()
+        .border_color(border)
+        .child(
+            sized(Checkbox::new(eid("all", 0)))
+                .label("全选")
+                .checked(all == Check::All)
+                .indeterminate(all == Check::Partial)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    get(this).set_all(all != Check::All);
+                    cx.notify();
+                })),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(format!("已选 {} / {}", sel.selected_count(), sel.len())),
+        );
+
+    let rows = rows.into_iter().enumerate().map(|(i, row)| {
+        let line = h_flex()
+            .pr_3()
+            .map(|d| if compact { d.py_0p5() } else { d.py_1() })
+            .gap_2()
+            .when(i > 0, |d| d.border_t_1().border_color(border));
+        match row {
+            Row::Dir {
+                path,
+                name,
+                depth,
+                check,
+                files,
+                expanded,
+            } => {
+                let (toggle_path, expand_path, label_path) = (path.clone(), path.clone(), path);
+                line.pl(indent(depth))
+                    .child(
+                        sized(Checkbox::new(eid("dir", i)))
+                            .accessibility_label(name.clone())
+                            .checked(check == Check::All)
+                            .indeterminate(check == Check::Partial)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                get(this).toggle_dir(&toggle_path);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(eid("expand", i))
+                            .accessibility_label(format!("{} {name}", if expanded { "折叠" } else { "展开" }))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                get(this).toggle_expanded(&expand_path);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .id(eid("dir-label", i))
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                get(this).toggle_expanded(&label_path);
+                                cx.notify();
+                            }))
+                            .child(Icon::new(IconName::Folder).small().text_color(muted))
+                            .child(name_text(name, compact))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(format!("{files} 个文件")),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Row::File {
+                path,
+                name,
+                depth,
+                checked,
+            } => {
+                let (cb_path, label_path) = (path.clone(), path.clone());
+                line.pl(indent(depth))
+                    .child(
+                        sized(Checkbox::new(eid("file", i)))
+                            .accessibility_label(name.clone())
+                            .checked(checked)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                get(this).toggle_file(&cb_path);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .id(eid("file-label", i))
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                get(this).toggle_file(&label_path);
+                                cx.notify();
+                            }))
+                            .child(format_tag(&path).xsmall())
+                            .child(name_text(name, compact).when(!checked, |d| d.text_color(muted))),
+                    )
+                    .into_any_element()
+            }
+        }
+    });
+
+    v_flex()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(cx.theme().background)
+        .child(header)
+        .child(
+            div()
+                .id(id)
+                .max_h(px(230.))
+                .child(v_flex().children(rows))
+                .overflow_y_scrollbar(),
+        )
         .into_any_element()
 }
 
@@ -402,8 +606,7 @@ fn file_rows(id: &'static str, rows: Vec<FileRow>, empty: &'static str, max_h: f
 fn dir_section(
     id: &'static str,
     dir: &Path,
-    files: &[PathBuf],
-    empty: &'static str,
+    list: AnyElement,
     on_change: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_refresh: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
@@ -439,7 +642,7 @@ fn dir_section(
                             .on_click(on_refresh),
                     ),
             )
-            .child(file_list(id, files, empty, cx)),
+            .child(list),
     )
 }
 
@@ -466,7 +669,7 @@ fn pick_dir<V: 'static>(cx: &mut Context<V>, on_pick: impl FnOnce(&mut V, PathBu
 ///
 /// `list_outputs` 为真（生成了新文件的操作）时总是弹窗列出输出文件，并提供"在文件夹中显示"；
 /// 否则全部成功时只弹出通知，有失败或注意事项时才弹窗。
-fn show_report(report: &Report, list_outputs: bool, window: &mut Window, cx: &mut App) {
+fn show_report(report: &Report, list_outputs: bool, root: Option<PathBuf>, window: &mut Window, cx: &mut App) {
     let outputs: Vec<PathBuf> = if list_outputs {
         report.outputs().cloned().collect()
     } else {
@@ -496,14 +699,14 @@ fn show_report(report: &Report, list_outputs: bool, window: &mut Window, cx: &mu
         if !outputs.is_empty() {
             body = body
                 .child(heading("输出文件"))
-                .child(file_list("report-outputs", &outputs, "", cx));
+                .child(file_list("report-outputs", &outputs, root.as_deref(), cx));
         }
         if !failed.is_empty() {
             let rows = failed
                 .iter()
                 .map(|(path, reason)| FileRow {
-                    path: path.clone(),
                     detail: Some(reason.clone()),
+                    ..FileRow::new(path, root.as_deref())
                 })
                 .collect();
             body = body
@@ -520,7 +723,7 @@ fn show_report(report: &Report, list_outputs: bool, window: &mut Window, cx: &mu
                 )
                 .child(file_rows(
                     "report-note-files",
-                    note.files.iter().map(FileRow::from).collect(),
+                    note.files.iter().map(|f| FileRow::new(f, root.as_deref())).collect(),
                     "",
                     120.,
                     cx,
@@ -537,7 +740,7 @@ fn show_report(report: &Report, list_outputs: bool, window: &mut Window, cx: &mu
         dialog
             .title(title)
             .w(px(560.))
-            .child(div().id("report").max_h(px(440.)).overflow_y_scroll().child(body))
+            .child(div().id("report").max_h(px(440.)).child(body).overflow_y_scrollbar())
             .footer(
                 DialogFooter::new()
                     .gap_2()
@@ -555,14 +758,14 @@ fn show_cli_help(window: &mut Window, cx: &mut App) {
             div()
                 .id("cli-help")
                 .max_h(px(420.))
-                .overflow_y_scroll()
                 .p_3()
                 .rounded_md()
                 .bg(cx.theme().muted)
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_xs()
                 .whitespace_normal()
-                .child(help.clone()),
+                .child(help.clone())
+                .overflow_y_scrollbar(),
         )
     });
 }
@@ -576,6 +779,7 @@ fn run_in_background<V: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,
     list_outputs: bool,
+    root: Option<PathBuf>,
     job: impl FnOnce() -> Report + Send + 'static,
     done: impl FnOnce(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) {
@@ -583,7 +787,7 @@ fn run_in_background<V: 'static>(
     cx.spawn_in(window, async move |this, cx| {
         let report = task.await;
         let _ = this.update_in(cx, |this, window, cx| {
-            show_report(&report, list_outputs, window, cx);
+            show_report(&report, list_outputs, root, window, cx);
             done(this, window, cx);
             cx.notify();
         });
@@ -592,7 +796,7 @@ fn run_in_background<V: 'static>(
 }
 
 fn scan(dir: &Path, formats: &[Format]) -> Vec<PathBuf> {
-    jobs::scan_dir(dir, formats).unwrap_or_default()
+    jobs::scan_tree(dir, formats).unwrap_or_default()
 }
 
 #[cfg(test)]
