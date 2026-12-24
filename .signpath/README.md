@@ -19,4 +19,4 @@ release workflow 已接入 [SignPath](https://signpath.io) 的 GitHub Action。�
    | Variable | `SIGNPATH_PROJECT_SLUG` | 项目 slug（与默认值 `sub-adjust` 相同时可不填） |
    | Variable | `SIGNPATH_SIGNING_POLICY_SLUG` | 签名策略 slug（与默认值 `release-signing` 相同时可不填） |
 
-配置完成后，下次发布时会签名 `sub-adjust.exe` 和 `sub-adjust-cli.exe`（发布包中改名为 `sub-adjust.com`）。若签名策略要求人工审批，workflow 会等待审批完成（最长 1 小时）。
+配置完成后，下次发布时会签名 `sub-adjust.exe` 和 `sub-adjust-cli.exe`。若签名策略要求人工审批，workflow 会等待审批完成（最长 1 小时）。

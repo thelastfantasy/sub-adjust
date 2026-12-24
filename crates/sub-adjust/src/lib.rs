@@ -2,9 +2,8 @@
 //!
 //! 产物为两个可执行文件：
 //! - `sub-adjust`：主程序。Windows 下为 GUI 子系统，双击不会出现控制台窗口。
-//! - `sub-adjust-cli`：控制台程序，Windows 发布包中改名为 `sub-adjust.com`。
-//!   在 cmd / PowerShell 中输入 `sub-adjust` 时系统优先运行 `.com`，
-//!   因此终端会正常等待、输出与退出码都符合预期。
+//! - `sub-adjust-cli`：控制台程序，Windows 下在 cmd / PowerShell 中使用，
+//!   终端会正常等待，输出与退出码都符合预期。
 
 pub mod cli;
 pub mod gui;

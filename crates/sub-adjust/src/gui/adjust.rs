@@ -167,14 +167,24 @@ impl Render for AdjustPage {
             .when(!self.files.is_empty(), |d| d.text_color(cx.theme().foreground))
             .child(self.summary(cx));
 
-        page(
-            "时间轴调整",
-            "批量平移目录中所有字幕的时间轴（不含子目录）。处理后会覆盖原文件，建议先备份。",
-            body,
-            summary,
-            action_button("run-adjust", "开始处理", self.running)
-                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+        super::accept_drop(
+            page(
+                "时间轴调整",
+                "批量平移目录中所有字幕的时间轴（不含子目录），也可以把文件夹拖进窗口。处理后会覆盖原文件，建议先备份。",
+                body,
+                summary,
+                action_button("run-adjust", "开始处理", self.running)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                cx,
+            ),
             cx,
+            |this: &mut Self, paths, cx| {
+                if let Some(dir) = super::dropped_dir(paths) {
+                    super::workdir::save_last_dir(&dir);
+                    this.dir = dir;
+                    this.refresh(cx);
+                }
+            },
         )
     }
 }

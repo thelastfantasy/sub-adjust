@@ -18,8 +18,8 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, Entity, PathPromptOptions, SharedString, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
+    WindowBounds, WindowOptions, div, px, size,
 };
 use subtitle_core::Format;
 
@@ -215,7 +215,7 @@ fn page(
     summary: impl IntoElement,
     action: impl IntoElement,
     cx: &App,
-) -> impl IntoElement {
+) -> Div {
     v_flex()
         .size_full()
         .child(
@@ -258,6 +258,42 @@ fn page(
                 )
                 .child(action),
         )
+}
+
+/// 接受从系统拖入的文件 / 文件夹：拖到上方时高亮，松开后交给 `on_drop` 处理。
+fn accept_drop<V: 'static>(
+    el: Div,
+    cx: &mut Context<V>,
+    on_drop: impl Fn(&mut V, &[PathBuf], &mut Context<V>) + 'static,
+) -> Div {
+    el.drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+        .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| on_drop(this, paths.paths(), cx)))
+}
+
+/// 拖入路径对应的工作目录：拖入文件夹即该文件夹，拖入文件则为其所在的文件夹。
+fn dropped_dir(paths: &[PathBuf]) -> Option<PathBuf> {
+    let first = paths.first()?;
+    if first.is_dir() {
+        Some(first.clone())
+    } else {
+        first.parent().map(Path::to_path_buf)
+    }
+}
+
+/// 拖入路径中的字幕文件：文件按扩展名筛选，文件夹取其中的字幕（不含子目录）。
+fn dropped_subtitles(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .flat_map(|p| {
+            if p.is_dir() {
+                scan(p, jobs::ALL_FORMATS)
+            } else if Format::from_path(p).is_some() {
+                vec![p.clone()]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
 }
 
 /// 带标题的分组。
@@ -458,4 +494,29 @@ fn run_in_background<V: 'static>(
 
 fn scan(dir: &Path, formats: &[Format]) -> Vec<PathBuf> {
     jobs::scan_dir(dir, formats).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_paths() {
+        let dir = std::env::temp_dir().join(format!("sub-adjust-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for name in ["a.ass", "b.srt", "notes.txt", "sub/c.ssa"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+
+        assert_eq!(dropped_dir(std::slice::from_ref(&dir)), Some(dir.clone()));
+        assert_eq!(dropped_dir(&[dir.join("a.ass")]), Some(dir.clone()));
+        assert_eq!(dropped_dir(&[]), None);
+
+        // 文件夹只取当前层的字幕；单独拖入的文件按扩展名筛选
+        let got = dropped_subtitles(&[dir.clone(), dir.join("notes.txt"), dir.join("sub/c.ssa")]);
+        assert_eq!(got, [dir.join("a.ass"), dir.join("b.srt"), dir.join("sub/c.ssa")]);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

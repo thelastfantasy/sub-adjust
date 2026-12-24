@@ -161,7 +161,12 @@ impl Render for FpsPage {
                                     .child(format!("已选择 {} 个", self.files.len())),
                             ),
                     )
-                    .child(file_list("fps-files", &self.files, "支持 ASS / SSA / SRT，可多选", cx)),
+                    .child(file_list(
+                        "fps-files",
+                        &self.files,
+                        "支持 ASS / SSA / SRT，可多选，也可以把文件或文件夹拖进窗口",
+                        cx,
+                    )),
             );
 
         let source = self.source.clone();
@@ -180,14 +185,26 @@ impl Render for FpsPage {
                 .child(self.rate_column("目标视频", "dst-rate", &target, cx)),
         );
 
-        page(
-            "帧率转换",
-            "按视频帧率的变化换算字幕时间轴。原文件保留，结果另存为「原文件名.目标帧率-converted.扩展名」。",
-            v_flex().gap_4().child(files_section).child(rates_section),
-            self.summary(cx),
-            action_button("run-fps", "开始转换", self.running)
-                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+        super::accept_drop(
+            page(
+                "帧率转换",
+                "按视频帧率的变化换算字幕时间轴。原文件保留，结果另存为「原文件名.目标帧率-converted.扩展名」。",
+                v_flex().gap_4().child(files_section).child(rates_section),
+                self.summary(cx),
+                action_button("run-fps", "开始转换", self.running)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                cx,
+            ),
             cx,
+            |this: &mut Self, paths, cx| {
+                // 追加到列表，去掉重复的文件
+                for path in super::dropped_subtitles(paths) {
+                    if !this.files.contains(&path) {
+                        this.files.push(path);
+                    }
+                }
+                cx.notify();
+            },
         )
     }
 }

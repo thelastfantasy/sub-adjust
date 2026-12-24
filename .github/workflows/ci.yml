@@ -59,13 +59,12 @@ jobs:
         run: |
           cargo build -p sub-adjust
           cd target\debug
-          copy /y sub-adjust-cli.exe sub-adjust.com
           copy /y ..\..\example.srt test.srt
-          rem 输入 sub-adjust 应运行 .com：cmd 等待结束、输出可捕获、退出码正确
-          sub-adjust --offset 1 test.srt > out.txt || exit /b 1
+          rem 控制台版：cmd 等待结束、输出可捕获、退出码正确
+          sub-adjust-cli --offset 1 test.srt > out.txt || exit /b 1
           type out.txt
           findstr /c:"test.srt" out.txt || exit /b 1
-          sub-adjust --offset 1 missing.srt
+          sub-adjust-cli --offset 1 missing.srt
           if not errorlevel 1 exit /b 1
           echo console smoke test ok
           exit /b 0

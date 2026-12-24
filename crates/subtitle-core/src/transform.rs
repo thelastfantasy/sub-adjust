@@ -29,7 +29,12 @@ impl<T: Transform> TransformExt for T {}
 pub struct Shift(pub i64);
 
 impl Shift {
-    /// 以秒为单位构造，四舍五入到毫秒。
+    /// 以毫秒为单位构造；正数延后，负数提前。
+    pub const fn from_millis(ms: i64) -> Self {
+        Self(ms)
+    }
+
+    /// 以秒为单位构造，支持小数，四舍五入到毫秒。
     pub fn from_secs(secs: f64) -> Self {
         Self((secs * 1000.0).round() as i64)
     }
@@ -50,9 +55,15 @@ pub struct Rescale {
     pub target_fps: f64,
 }
 
+impl Rescale {
+    pub const fn new(source_fps: f64, target_fps: f64) -> Self {
+        Self { source_fps, target_fps }
+    }
+}
+
 impl Transform for Rescale {
     fn apply(&self, t: Timestamp) -> Timestamp {
-        t.scale(self.source_fps / self.target_fps)
+        t.rescale(self.source_fps, self.target_fps)
     }
 }
 

@@ -102,14 +102,24 @@ impl Render for ConvertPage {
             format!("将 {} 个 SRT 转换为「文件名.converted.ass」", self.files.len())
         };
 
-        page(
-            "SRT 转 ASS",
-            "将目录中的 SRT 字幕转换为 ASS，斜体、粗体、颜色、定位等标签会一并转换。",
-            body,
-            summary,
-            action_button("run-convert", "开始转换", self.running)
-                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+        super::accept_drop(
+            page(
+                "SRT 转 ASS",
+                "将目录中的 SRT 字幕转换为 ASS，斜体、粗体、颜色、定位等标签会一并转换。也可以把文件夹拖进窗口。",
+                body,
+                summary,
+                action_button("run-convert", "开始转换", self.running)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                cx,
+            ),
             cx,
+            |this: &mut Self, paths, cx| {
+                if let Some(dir) = super::dropped_dir(paths) {
+                    super::workdir::save_last_dir(&dir);
+                    this.dir = dir;
+                    this.refresh(cx);
+                }
+            },
         )
     }
 }

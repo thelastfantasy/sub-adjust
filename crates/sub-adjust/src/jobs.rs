@@ -82,7 +82,7 @@ pub fn selection(layers: Layers, styles: Vec<String>, skip_comments: bool) -> Bo
 }
 
 /// 平移时间轴，直接覆盖原文件。
-pub fn adjust(files: &[PathBuf], shift: Shift, filter: &(impl Filter + ?Sized)) -> Report {
+pub fn adjust(files: &[PathBuf], shift: Shift, filter: &dyn Filter) -> Report {
     let mut report = Report::default();
     for path in files {
         let result = (|| {
@@ -131,7 +131,7 @@ pub fn convert(files: &[PathBuf], template: &str) -> Report {
 /// 帧率转换，输出为同目录下的 `<原文件名>.<目标帧率>-converted.<扩展名>`。
 pub fn rescale(files: &[PathBuf], source_fps: f64, target_fps: f64) -> Report {
     let mut report = Report::default();
-    let rescale = Rescale { source_fps, target_fps };
+    let rescale = Rescale::new(source_fps, target_fps);
     for path in files {
         let result = (|| {
             let mut sub = Subtitle::load(path)?;
