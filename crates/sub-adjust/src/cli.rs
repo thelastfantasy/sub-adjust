@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
 use clap::{Arg, ArgAction, Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
@@ -191,8 +191,9 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 fn print_report(report: &Report) -> anyhow::Result<()> {
+    let cwd = std::env::current_dir().ok();
     for path in &report.succeeded {
-        println!("成功: {}", path.display());
+        println!("成功: {}", relative_to(path, cwd.as_deref()).display());
     }
     println!("\n{}", report.summary());
     if report.failed.is_empty() {
@@ -200,6 +201,11 @@ fn print_report(report: &Report) -> anyhow::Result<()> {
     } else {
         std::process::exit(1)
     }
+}
+
+/// 相对于当前目录显示路径，当前目录中的文件只显示文件名。
+fn relative_to<'a>(path: &'a Path, cwd: Option<&Path>) -> &'a Path {
+    cwd.and_then(|cwd| path.strip_prefix(cwd).ok()).unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -232,6 +238,17 @@ mod tests {
         assert!(parse(&["gui"]).unwrap().wants_gui());
         assert!(parse(&["--layers", "0"]).is_err(), "--layers 需要 --offset");
         assert!(parse(&["a.ass"]).is_err(), "文件参数需要 --offset");
+    }
+
+    #[test]
+    fn paths_are_shown_relative_to_cwd() {
+        let cwd = Path::new("/subs");
+        assert_eq!(relative_to(Path::new("/subs/a.ass"), Some(cwd)), Path::new("a.ass"));
+        assert_eq!(
+            relative_to(Path::new("/other/a.ass"), Some(cwd)),
+            Path::new("/other/a.ass")
+        );
+        assert_eq!(relative_to(Path::new("a.ass"), Some(cwd)), Path::new("a.ass"));
     }
 
     #[test]
