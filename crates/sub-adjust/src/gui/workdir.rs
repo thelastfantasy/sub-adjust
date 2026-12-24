@@ -65,12 +65,19 @@ fn portable_dir(env: &Env) -> Option<PathBuf> {
     (!is_installed_location(dir)).then(|| dir.to_path_buf())
 }
 
+/// 是否为安装目录（而非用户自己放置程序的文件夹）。
+/// 按字符串判断，同时兼容 `/` 与 `\` 分隔符，便于在任意平台上测试。
 fn is_installed_location(dir: &Path) -> bool {
     let s = dir.to_string_lossy();
-    ["/Applications", "/usr", "/opt", "/System"]
+    let unix = ["/Applications", "/usr", "/opt", "/System"]
         .iter()
-        .any(|p| s == *p || s.starts_with(&format!("{p}/")))
-        || dir.ends_with("Applications")
+        .any(|p| s == *p || s.starts_with(&format!("{p}/")));
+    let parts: Vec<String> = s.split(['/', '\\']).map(str::to_lowercase).collect();
+    let windows = parts
+        .iter()
+        .any(|p| matches!(p.as_str(), "program files" | "program files (x86)" | "windowsapps"))
+        || parts.windows(2).any(|w| w[0] == "scoop" && w[1] == "apps");
+    unix || windows || parts.last().is_some_and(|p| p == "applications")
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -114,6 +121,16 @@ mod tests {
 
     fn pick(env: Env) -> PathBuf {
         choose(&env, |_| true)
+    }
+
+    /// 没有可用的上次目录时的回退值：Linux 为主目录，其他平台为"下载"文件夹。
+    fn fallback(home: &str) -> PathBuf {
+        let home = PathBuf::from(home);
+        if cfg!(target_os = "linux") {
+            home
+        } else {
+            home.join("Downloads")
+        }
     }
 
     #[test]
@@ -194,6 +211,33 @@ mod tests {
             last_dir: p("/gone"),
             ..Default::default()
         };
-        assert_eq!(choose(&env, |d| d != Path::new("/gone")), PathBuf::from("/home/u"));
+        assert_eq!(choose(&env, |d| d != Path::new("/gone")), fallback("/home/u"));
+    }
+
+    #[test]
+    fn windows_portable_folder_uses_cwd() {
+        let env = Env {
+            cwd: p(r"D:\anime\subs"),
+            exe: p(r"D:\anime\subs\sub-adjust.exe"),
+            home: p(r"C:\Users\u"),
+            ..Default::default()
+        };
+        assert_eq!(pick(env), PathBuf::from(r"D:\anime\subs"));
+    }
+
+    #[test]
+    fn windows_installed_locations_are_not_workdirs() {
+        for dir in [
+            r"C:\Program Files\sub-adjust",
+            r"C:\Users\u\scoop\apps\sub-adjust\current",
+        ] {
+            let env = Env {
+                cwd: p(dir),
+                exe: Some(PathBuf::from(dir).join("sub-adjust.exe")),
+                home: p(r"C:\Users\u"),
+                ..Default::default()
+            };
+            assert_eq!(pick(env), fallback(r"C:\Users\u"), "{dir}");
+        }
     }
 }
