@@ -1,0 +1,165 @@
+//! SRT / ASS / SSA 字幕的解析、时间轴变换与格式转换。
+//!
+//! 核心抽象：
+//! - [`Event`] / [`Document`]：一条字幕 / 一个字幕文件应具备的能力，SRT 与 ASS/SSA 各自实现；
+//! - [`Transform`]：时间点映射（平移、帧率换算……），可组合；
+//! - [`Filter`]：选择要处理的字幕（图层、样式、注释……），可组合；
+//! - [`RichText`]：与格式无关的字幕文本（文字、换行、样式标签）；
+//! - [`convert::Converter`]：基于以上抽象的格式转换。
+//!
+//! 所有操作都基于结构化数据，不在原始文本上做正则替换。
+
+pub mod ass;
+pub mod convert;
+pub mod encoding;
+pub mod event;
+pub mod filter;
+pub mod markup;
+pub mod srt;
+pub mod time;
+pub mod transform;
+
+use std::path::Path;
+
+pub use ass::{AssDocument, AssEvent};
+pub use encoding::TextFormat;
+pub use event::{Document, Event};
+pub use filter::{Filter, FilterExt};
+pub use markup::RichText;
+pub use srt::{Cue, SrtDocument};
+pub use time::Timestamp;
+pub use transform::{Rescale, Shift, Transform, TransformExt};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("无效的时间戳: {0:?}")]
+    InvalidTimestamp(String),
+    #[error("第 {line} 行: {message}")]
+    Parse { line: usize, message: String },
+    #[error("缺少字段: {0}")]
+    MissingField(String),
+    #[error("不支持的文件类型: {0}")]
+    UnsupportedFormat(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Srt,
+    Ass,
+    Ssa,
+}
+
+impl Format {
+    pub const EXTENSIONS: &[&str] = &["srt", "ass", "ssa"];
+
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "srt" => Some(Self::Srt),
+            "ass" => Some(Self::Ass),
+            "ssa" => Some(Self::Ssa),
+            _ => None,
+        }
+    }
+}
+
+/// 任意受支持格式的字幕文档，按扩展名分派到具体的 [`Document`] 实现。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subtitle {
+    Srt(SrtDocument),
+    Ass(AssDocument),
+}
+
+impl Subtitle {
+    pub fn parse(src: &str, format: Format, text_format: TextFormat) -> Result<Self, Error> {
+        Ok(match format {
+            Format::Srt => Self::Srt(SrtDocument::parse(src, text_format)?),
+            Format::Ass | Format::Ssa => Self::Ass(AssDocument::parse(src, text_format)?),
+        })
+    }
+
+    /// 读取文件，自动识别编码；格式由扩展名决定。
+    pub fn load(path: &Path) -> Result<Self, Error> {
+        let format = Format::from_path(path).ok_or_else(|| Error::UnsupportedFormat(path.display().to_string()))?;
+        let bytes = std::fs::read(path)?;
+        let (src, text_format) = encoding::decode(&bytes);
+        Self::parse(&src, format, text_format)
+    }
+
+    /// 以原文件的编码、BOM、换行风格写出。
+    pub fn save(&self, path: &Path) -> Result<(), Error> {
+        match self {
+            Self::Srt(d) => save(d, path),
+            Self::Ass(d) => save(d, path),
+        }
+    }
+
+    /// 以 trait object 访问底层文档的事件。
+    pub fn events(&self) -> Box<dyn Iterator<Item = &dyn Event> + '_> {
+        match self {
+            Self::Srt(d) => Box::new(d.events().map(|e| e as &dyn Event)),
+            Self::Ass(d) => Box::new(d.events().map(|e| e as &dyn Event)),
+        }
+    }
+
+    pub fn to_text(&self) -> String {
+        match self {
+            Self::Srt(d) => d.to_text(),
+            Self::Ass(d) => d.to_text(),
+        }
+    }
+
+    pub fn text_format(&self) -> &TextFormat {
+        match self {
+            Self::Srt(d) => d.text_format(),
+            Self::Ass(d) => d.text_format(),
+        }
+    }
+
+    pub fn retime(&mut self, transform: &(impl Transform + ?Sized), filter: &(impl Filter + ?Sized)) -> usize {
+        match self {
+            Self::Srt(d) => d.retime(transform, filter),
+            Self::Ass(d) => d.retime(transform, filter),
+        }
+    }
+}
+
+/// 把文档按其自身的编码、BOM、换行风格写入文件。
+pub fn save(doc: &impl Document, path: &Path) -> Result<(), Error> {
+    std::fs::write(path, encoding::encode(&doc.to_text(), doc.text_format()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retime_ass_by_layer() {
+        let src = "[Events]\nFormat: Layer, Start, End, Text\nDialogue: 0,0:00:01.00,0:00:02.00,a\nDialogue: 1,0:00:01.00,0:00:02.00,b\nComment: 1,0:00:01.00,0:00:02.00,c\n";
+        let mut sub = Subtitle::parse(src, Format::Ass, TextFormat::default()).unwrap();
+        assert_eq!(sub.retime(&Shift(-1500), &filter::layers([1])), 2);
+        assert_eq!(
+            sub.to_text(),
+            "[Events]\nFormat: Layer, Start, End, Text\nDialogue: 0,0:00:01.00,0:00:02.00,a\nDialogue: 1,0:00:00.00,0:00:00.50,b\nComment: 1,0:00:00.00,0:00:00.50,c\n"
+        );
+    }
+
+    #[test]
+    fn retime_srt_rescale() {
+        let mut sub = Subtitle::parse(
+            "1\n00:00:25,000 --> 00:00:50,000\nx\n",
+            Format::Srt,
+            TextFormat::default(),
+        )
+        .unwrap();
+        let r = Rescale {
+            source_fps: 23.976,
+            target_fps: 25.0,
+        };
+        sub.retime(&r, &filter::all());
+        assert_eq!(sub.to_text(), "1\n00:00:23,976 --> 00:00:47,952\nx\n");
+    }
+}

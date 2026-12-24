@@ -1,0 +1,22 @@
+[package]
+name = "sub-adjust"
+description = "字幕时间轴批量调整、SRT 转 ASS、帧率转换工具"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+subtitle-core = { path = "../subtitle-core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+gpui-kit = "1.1.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[features]
+# 开启 gpui-kit driver：通过 GPUI_KIT_DRIVER=stdin 在程序内点击、截图，用于远程/无桌面环境预览界面。
+# 仅在 debug 构建中生效，release 构建会忽略。
+preview = ["gpui-kit/driver"]

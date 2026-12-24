@@ -1,0 +1,6 @@
+# 三个页面的默认截图
+shot 1-adjust
+click label:"SRT 转 ASS"
+shot 2-convert
+click label:帧率转换
+shot 3-fps

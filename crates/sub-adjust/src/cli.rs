@@ -1,0 +1,191 @@
+use std::path::PathBuf;
+
+use anyhow::{Context as _, bail};
+use clap::{Args, Parser, Subcommand};
+use subtitle_core::filter::Layers;
+use subtitle_core::{Format, Shift};
+
+use crate::jobs::{self, Report};
+
+const EXAMPLES: &str = "\
+示例:
+  # 不带参数启动图形界面
+  sub-adjust
+
+  # 将当前目录下所有字幕提前 2.5 秒
+  sub-adjust --offset -2.5
+
+  # 只调整图层 0 和 1
+  sub-adjust --offset -2.5 --layers 0,1 example.ass
+
+  # 将多个字幕文件延后 3 秒
+  sub-adjust --offset 3 example.ass example.srt
+
+  # 当前目录下的 SRT 转 ASS，使用自定义模板
+  sub-adjust convert --template template.txt
+
+  # 23.976fps 的字幕转换为 25fps
+  sub-adjust fps --from 23.976 --to 25 example.ass";
+
+/// 字幕时间轴批量调整、SRT 转 ASS、帧率转换工具。
+///
+/// 不带参数运行时启动图形界面。未指定文件时作用于当前目录下的所有字幕（不含子目录）。
+#[derive(Parser, Debug)]
+#[command(version, after_help = EXAMPLES, args_conflicts_with_subcommands = true)]
+pub struct Cli {
+    #[command(flatten)]
+    pub adjust: AdjustArgs,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Args, Debug)]
+pub struct AdjustArgs {
+    /// 时间偏移量（秒），支持小数；负数为提前，正数为延后
+    #[arg(short = 't', long, value_name = "SECONDS", allow_negative_numbers = true)]
+    pub offset: Option<f64>,
+
+    /// 只调整这些图层（逗号分隔），默认 all
+    #[arg(long, value_name = "LAYERS", requires = "offset")]
+    pub layers: Option<String>,
+
+    /// 只调整这些样式（逗号分隔，不区分大小写）
+    #[arg(long, value_name = "STYLES", value_delimiter = ',', requires = "offset")]
+    pub styles: Vec<String>,
+
+    /// 不调整 Comment 行
+    #[arg(long, requires = "offset")]
+    pub skip_comments: bool,
+
+    /// 要处理的字幕文件
+    #[arg(value_name = "FILES", requires = "offset")]
+    pub inputs: Vec<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// SRT 转 ASS，输出为 <文件名>.converted.ass
+    Convert {
+        /// ASS 元数据模板文件，{filename} 会被替换为文件名；默认使用内置模板
+        #[arg(long, value_name = "FILE")]
+        template: Option<PathBuf>,
+
+        /// 要转换的 SRT 文件
+        #[arg(value_name = "FILES")]
+        inputs: Vec<PathBuf>,
+    },
+    /// 帧率转换，输出为 <原文件名>.<目标帧率>-converted.<扩展名>
+    Fps {
+        /// 源字幕匹配的视频帧率
+        #[arg(long, value_name = "FPS")]
+        from: f64,
+
+        /// 目标视频帧率
+        #[arg(long, value_name = "FPS")]
+        to: f64,
+
+        /// 要转换的字幕文件
+        #[arg(value_name = "FILES", required = true)]
+        inputs: Vec<PathBuf>,
+    },
+    /// 启动图形界面
+    Gui,
+}
+
+impl Cli {
+    /// 是否应启动图形界面。
+    pub fn wants_gui(&self) -> bool {
+        matches!(self.command, None | Some(Command::Gui)) && self.adjust.offset.is_none()
+    }
+}
+
+fn files_or_cwd(inputs: Vec<PathBuf>, formats: &[Format]) -> anyhow::Result<Vec<PathBuf>> {
+    if !inputs.is_empty() {
+        return Ok(inputs);
+    }
+    let cwd = std::env::current_dir()?;
+    let files = jobs::scan_dir(&cwd, formats).with_context(|| format!("无法读取目录 {}", cwd.display()))?;
+    if files.is_empty() {
+        bail!("当前目录中没有找到字幕文件");
+    }
+    Ok(files)
+}
+
+pub fn run(cli: Cli) -> anyhow::Result<()> {
+    let report = match cli.command {
+        Some(Command::Convert { template, inputs }) => {
+            let template = match template {
+                Some(path) => {
+                    std::fs::read_to_string(&path).with_context(|| format!("无法读取模板 {}", path.display()))?
+                }
+                None => subtitle_core::convert::DEFAULT_TEMPLATE.to_owned(),
+            };
+            jobs::convert(&files_or_cwd(inputs, &[Format::Srt])?, &template)
+        }
+        Some(Command::Fps { from, to, inputs }) => {
+            if from <= 0.0 || to <= 0.0 {
+                bail!("帧率必须大于 0");
+            }
+            jobs::rescale(&inputs, from, to)
+        }
+        Some(Command::Gui) => unreachable!("GUI 模式在 main 中处理"),
+        None => {
+            let args = cli.adjust;
+            let offset = args.offset.expect("非 GUI 模式必有 --offset");
+            let layers =
+                Layers::parse(args.layers.as_deref().unwrap_or("all")).context("图层号必须是逗号分隔的整数")?;
+            let selection = jobs::selection(layers, args.styles, args.skip_comments);
+            jobs::adjust(
+                &files_or_cwd(args.inputs, jobs::ALL_FORMATS)?,
+                Shift::from_secs(offset),
+                &*selection,
+            )
+        }
+    };
+    print_report(&report)
+}
+
+fn print_report(report: &Report) -> anyhow::Result<()> {
+    for path in &report.succeeded {
+        println!("成功: {}", path.display());
+    }
+    println!("\n{}", report.summary());
+    if report.failed.is_empty() {
+        Ok(())
+    } else {
+        std::process::exit(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("sub-adjust").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn legacy_arguments() {
+        assert!(parse(&[]).unwrap().wants_gui());
+        let cli = parse(&["--offset", "-2.5", "--layers", "0,1", "a.ass"]).unwrap();
+        assert!(!cli.wants_gui());
+        assert_eq!(cli.adjust.offset, Some(-2.5));
+        assert_eq!(cli.adjust.inputs, [PathBuf::from("a.ass")]);
+        assert_eq!(parse(&["-t", "3"]).unwrap().adjust.offset, Some(3.0));
+    }
+
+    #[test]
+    fn subcommands() {
+        assert!(matches!(
+            parse(&["fps", "--from", "23.976", "--to", "25", "a.srt"])
+                .unwrap()
+                .command,
+            Some(Command::Fps { .. })
+        ));
+        assert!(parse(&["gui"]).unwrap().wants_gui());
+        assert!(parse(&["--layers", "0"]).is_err(), "--layers 需要 --offset");
+        assert!(parse(&["a.ass"]).is_err(), "文件参数需要 --offset");
+    }
+}

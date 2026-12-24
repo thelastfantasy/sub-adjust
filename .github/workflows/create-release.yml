@@ -93,66 +93,63 @@ jobs:
           fi
         shell: bash
 
-      - name: List all files in the workspace
-        run: |
-          echo "Workspace directory: $GITHUB_WORKSPACE"
-          ls -la $GITHUB_WORKSPACE
-          echo "Listing all files recursively:"
-          find $GITHUB_WORKSPACE
-
-      - name: Create release assets archive
-        run: |
-          output_zip="sub-adjust_${{ steps.validate_title.outputs.version }}.zip"
-          assets_file="$GITHUB_WORKSPACE/.github/workflows/PackageAssets.txt"
-
-          echo "Creating zip file: $output_zip"
-          echo "Assets file path: $assets_file"
-
-          if [ -f "$assets_file" ]; then
-            echo "Content of PackageAssets.txt:"
-            cat "$assets_file"
-            
-            # 创建包含指定文件的压缩包
-            while IFS= read -r asset; do
-              echo "Adding asset: $asset"
-              if [ -f "$GITHUB_WORKSPACE/$asset" ]; then
-                zip -j "$output_zip" "$GITHUB_WORKSPACE/$asset"
-              else
-                echo "Warning: File not found - $GITHUB_WORKSPACE/$asset"
-              fi
-            done < "$assets_file"
-          else
-            echo "Warning: Assets file not found at $assets_file"
-          fi
-        shell: bash
-
-      # Create a release and upload the zip file
-      - name: Create GitHub release
-        id: create_release
-        if: ${{ steps.validate_title.outputs.version != '' }}
-        uses: actions/create-release@latest
-        env:
-          GITHUB_TOKEN: ${{ secrets.PAT_TOKEN }}
+  build:
+    needs: validate_and_tag
+    if: ${{ needs.validate_and_tag.outputs.version != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          # 较旧的 Ubuntu 构建，产物可在更多发行版（glibc 2.35+）上运行
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          tag_name: ${{ steps.validate_title.outputs.version }}
-          release_name: ${{ steps.validate_title.outputs.version }}
+          targets: ${{ matrix.target }}
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: .github/scripts/install-linux-deps.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --locked -p sub-adjust --target ${{ matrix.target }}
+      - run: .github/scripts/package.sh ${{ matrix.target }} ${{ needs.validate_and_tag.outputs.version }}
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    needs: [validate_and_tag, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+          tag_name: ${{ needs.validate_and_tag.outputs.version }}
+          name: ${{ needs.validate_and_tag.outputs.version }}
+          target_commitish: ${{ github.sha }}
           body: |
-            Automatically created release for version ${{ steps.validate_title.outputs.version }}.
+            Automatically created release for version ${{ needs.validate_and_tag.outputs.version }}.
 
             ### PR Description:
             ${{ github.event.pull_request.body }}
-          draft: false
-          prerelease: false
-          commitish: ${{ github.sha }}
-
-      # Upload the zip file as the release asset
-      - name: Upload zip file to release
-        if: ${{ steps.validate_title.outputs.version != '' }}
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.PAT_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./sub-adjust_${{ steps.validate_title.outputs.version }}.zip
-          asset_name: sub-adjust_${{ steps.validate_title.outputs.version }}.zip
-          asset_content_type: application/zip
+          files: dist/*
