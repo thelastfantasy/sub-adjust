@@ -4,7 +4,8 @@
 #   x86_64-pc-windows-msvc     → dist/sub-adjust_<v>_windows-x64.zip
 #   universal-apple-darwin     → dist/sub-adjust_<v>_macos-universal.dmg（arm64 + x86_64）
 #   *-apple-darwin             → dist/sub-adjust_<v>_macos-<arch>.dmg
-#   x86_64-unknown-linux-gnu   → dist/ 下的 .tar.gz、.AppImage、.deb
+#   x86_64-unknown-linux-gnu   → dist/ 下的 .tar.gz、.AppImage、.deb（x64）
+#   aarch64-unknown-linux-gnu  → 同上（arm64）
 #
 # 需先以对应 target 构建（universal 需同时构建 aarch64 与 x86_64）。
 # PROFILE 环境变量选择构建配置，默认 release（CI 中可用 debug 快速验证打包流程）。
@@ -66,9 +67,16 @@ package_macos() {
 }
 
 package_linux() {
+    # 各工具对架构的叫法不同：文件名用 x64/arm64，AppImage 用 x86_64/aarch64，deb 用 amd64/arm64
+    local label appimage_arch deb_arch ld_arch
+    case "$target" in
+        x86_64-*) label=x64 appimage_arch=x86_64 deb_arch=amd64 ld_arch=x86-64 ;;
+        aarch64-*) label=arm64 appimage_arch=aarch64 deb_arch=arm64 ld_arch=AArch64 ;;
+        *) echo "unsupported linux target $target" >&2; exit 1 ;;
+    esac
     local dir name
     dir=$(bin_dir "$target")
-    name="sub-adjust_${version}_linux-x64"
+    name="sub-adjust_${version}_linux-$label"
 
     # tar.gz：解压即用
     mkdir "$stage/$name"
@@ -84,21 +92,21 @@ package_linux() {
     cp "$dir/sub-adjust" "$appdir/usr/bin/"
     patchelf --set-rpath '$ORIGIN/../lib' "$appdir/usr/bin/sub-adjust"
     for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
-        cp -L "$(ldconfig -p | awk -v l="$lib" '$1 == l && /x86-64/ { print $NF; exit }')" "$appdir/usr/lib/"
+        cp -L "$(ldconfig -p | awk -v l="$lib" -v a="$ld_arch" '$1 == l && index($0, a) { print $NF; exit }')" "$appdir/usr/lib/"
     done
     cp assets/linux/sub-adjust.desktop "$appdir/usr/share/applications/"
     cp assets/linux/sub-adjust-256.png "$appdir/usr/share/icons/hicolor/256x256/apps/sub-adjust.png"
     cp assets/linux/sub-adjust.desktop "$appdir/"
     cp assets/linux/sub-adjust-256.png "$appdir/sub-adjust.png"
     ln -s usr/bin/sub-adjust "$appdir/AppRun"
-    APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "${APPIMAGETOOL:-appimagetool}" --no-appstream \
-        "$appdir" "dist/sub-adjust_${version}_linux-x86_64.AppImage"
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$appimage_arch "${APPIMAGETOOL:-appimagetool}" --no-appstream \
+        "$appdir" "dist/sub-adjust_${version}_linux-$appimage_arch.AppImage"
 
     # deb：Debian / Ubuntu 安装包
-    local deb_args=(-p sub-adjust --no-build --target "$target" --output "dist/sub-adjust_${version}_linux-amd64.deb")
+    local deb_args=(-p sub-adjust --no-build --target "$target" --output "dist/sub-adjust_${version}_linux-$deb_arch.deb")
     [ "$profile" = release ] || deb_args+=(--profile "$([ "$profile" = debug ] && echo dev || echo "$profile")")
     cargo deb "${deb_args[@]}"
-    dpkg-deb --info "dist/sub-adjust_${version}_linux-amd64.deb" | sed -n '/Package:/,/Description:/p'
+    dpkg-deb --info "dist/sub-adjust_${version}_linux-$deb_arch.deb" | sed -n '/Package:/,/Description:/p'
 }
 
 case "$target" in

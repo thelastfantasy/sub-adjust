@@ -14,9 +14,9 @@
 | --- | --- | --- |
 | Windows x64 | `sub-adjust_vX.Y.Z_windows-x64.zip` | 解压即用 |
 | macOS（Apple Silicon / Intel 通用） | `sub-adjust_vX.Y.Z_macos-universal.dmg` | 打开后把 `sub-adjust.app` 拖到「应用程序」 |
-| Linux x64 | `sub-adjust_vX.Y.Z_linux-x86_64.AppImage` | 单文件，`chmod +x` 后双击运行 |
-| Linux x64（Debian / Ubuntu） | `sub-adjust_vX.Y.Z_linux-amd64.deb` | `sudo apt install ./sub-adjust_*.deb`，带菜单项与图标 |
-| Linux x64 | `sub-adjust_vX.Y.Z_linux-x64.tar.gz` | 解压即用 |
+| Linux x64 / arm64 | `sub-adjust_vX.Y.Z_linux-x86_64.AppImage` / `linux-aarch64.AppImage` | 单文件，`chmod +x` 后双击运行 |
+| Linux x64 / arm64（Debian / Ubuntu） | `sub-adjust_vX.Y.Z_linux-amd64.deb` / `linux-arm64.deb` | `sudo apt install ./sub-adjust_*.deb`，带菜单项与图标 |
+| Linux x64 / arm64 | `sub-adjust_vX.Y.Z_linux-x64.tar.gz` / `linux-arm64.tar.gz` | 解压即用 |
 
 ## Windows
 
