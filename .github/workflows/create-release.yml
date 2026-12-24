@@ -1,12 +1,30 @@
 name: Create Tag and Release
 
+# 发布方式：
+# 1. 从名为 vX.Y.Z（或 vX.Y.Z-后缀）的分支向 main 提 PR，合并后自动打 tag 并发布；
+#    其他分支的 PR 合并时不发布。
+# 2. 在 Actions 页面手动运行，填写版本号（可选填 PR 编号，用该 PR 的描述作为发布说明）。
 on:
   pull_request:
-    # types: [opened, reopened, synchronize, edited] # 添加更多触发类型以便调试
     types: [closed]
     branches:
       - main
-      # - v1.3.0
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号，如 v2.0.0
+        type: string
+        required: true
+      pr:
+        description: 用作发布说明的 PR 编号（可选）
+        type: string
+        required: false
+
+# 使用 workflow 自带的 GITHUB_TOKEN：推送 tag、创建 Release 需要 contents 写权限；
+# SignPath 签名需要读取本次运行的 artifact
+permissions:
+  contents: write
+  actions: read
 
 concurrency:
   group: create-tag-and-release-${{ github.ref }}
@@ -14,82 +32,52 @@ concurrency:
 
 jobs:
   validate_and_tag:
-    # 暂时注释掉 merged 条件以便调试
-    if: github.event.pull_request.merged == true
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
 
     outputs:
-      version: ${{ steps.validate_title.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
-        with:
-          token: ${{ secrets.PAT_TOKEN }}
-          submodules: "recursive"
+        uses: actions/checkout@v4
 
-      - name: Validate branch name and extract version
-        id: validate_title
+      - name: Determine version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          # 打印环境变量以进行调试
-          echo "GITHUB_HEAD_REF: ${GITHUB_HEAD_REF}"
-          echo "GITHUB_REF: ${GITHUB_REF}"
-          echo "GITHUB_EVENT_NAME: ${GITHUB_EVENT_NAME}"
-          echo "GITHUB_BASE_REF: ${GITHUB_BASE_REF}"
-
-          # 设置分支名
-          branch_name="${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}"
-          echo "Initial branch_name: $branch_name"
-
-          # 移除空白字符并打印结果
-          branch_name=$(echo "$branch_name" | tr -d '[:space:]')
-          echo "Cleaned branch_name: $branch_name"
-
-          # 使用 xxd 显示确切的字符
-          echo "Branch name hex dump:"
-          echo -n "$branch_name" | xxd
-
-          # 测试正则表达式匹配
-          if echo "$branch_name" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9._-]+)?$'; then
-            version=$(echo "$branch_name" | grep -oE '^v[0-9]+\.[0-9]+\.[0-9]+')
-            echo "version=$version" >> "$GITHUB_OUTPUT"
-            echo "Matched version: $version"
-            echo "Full branch name matched the pattern successfully"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            source="$INPUT_VERSION"
           else
-            echo "ERROR: Branch name '$branch_name' does not match the pattern"
-            echo "Expected format: vX.X.X or vX.X.X-suffix"
-            echo "Where X is a number and suffix can contain letters, numbers, underscores, hyphens and dots"
+            source="$GITHUB_HEAD_REF"
+          fi
+          source=$(echo "$source" | tr -d '[:space:]')
+          echo "Version source: $source"
+
+          if echo "$source" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9._-]+)?$'; then
+            version=$(echo "$source" | grep -oE '^v[0-9]+\.[0-9]+\.[0-9]+')
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "Version: $version"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "::error::版本号 '$source' 格式不正确，应为 vX.Y.Z"
             exit 1
+          else
+            echo "分支 '$source' 不是 vX.Y.Z 格式，不发布。"
           fi
         shell: bash
 
       - name: Create a tag
-        if: ${{ steps.validate_title.outputs.version != '' }}
+        if: ${{ steps.version.outputs.version != '' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          version=${{ steps.validate_title.outputs.version }}
-          echo "Creating tag for version: $version"
-
-          # 检查本地是否存在该 Tag
-          tag_exists=$(git tag -l "$version")
-          echo "Tag exists locally: $tag_exists"
-
-          if [ -z "$tag_exists" ]; then
-            echo "Creating new local tag..."
-            git tag "$version"
-            
-            # 检查远程是否存在该 Tag
-            remote_tag_exists=$(git ls-remote --tags origin | grep "refs/tags/$version" || true)
-            echo "Tag exists in remote: $remote_tag_exists"
-            
-            if [ -z "$remote_tag_exists" ]; then
-              echo "Pushing tag to remote..."
-              git push origin "$version"
-              echo "Tag $version created and pushed successfully."
-            else
-              echo "Tag $version already exists in remote. Skipping push."
-            fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null; then
+            echo "Tag $VERSION already exists in remote. Skipping."
           else
-            echo "Tag $version already exists locally. Skipping tag creation and push."
+            git tag "$VERSION"
+            git push origin "$VERSION"
+            echo "Tag $VERSION created and pushed."
           fi
         shell: bash
 
@@ -111,16 +99,26 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: dist
+      - name: Release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          INPUT_PR: ${{ inputs.pr }}
+          VERSION: ${{ needs.validate_and_tag.outputs.version }}
+        run: |
+          if [ -n "$PR_BODY" ]; then
+            printf '%s\n' "$PR_BODY" > notes.md
+          elif [ -n "$INPUT_PR" ]; then
+            gh pr view "$INPUT_PR" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          else
+            echo "Release $VERSION" > notes.md
+          fi
+        shell: bash
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          token: ${{ secrets.PAT_TOKEN }}
           tag_name: ${{ needs.validate_and_tag.outputs.version }}
           name: ${{ needs.validate_and_tag.outputs.version }}
           target_commitish: ${{ github.sha }}
-          body: |
-            Automatically created release for version ${{ needs.validate_and_tag.outputs.version }}.
-
-            ### PR Description:
-            ${{ github.event.pull_request.body }}
+          body_path: notes.md
           files: dist/*
