@@ -134,6 +134,14 @@ impl Subtitle {
         }
     }
 
+    /// 符合 `filter` 的字幕（只读）。
+    pub fn select<'a>(&'a self, filter: &'a dyn Filter) -> Box<dyn Iterator<Item = &'a dyn Event> + 'a> {
+        match self {
+            Self::Srt(d) => Box::new(d.select(filter).map(|e| e as &dyn Event)),
+            Self::Ass(d) => Box::new(d.select(filter).map(|e| e as &dyn Event)),
+        }
+    }
+
     /// 符合 `filter` 的字幕，可对其逐条应用 [`Event`] 的操作。
     pub fn select_mut<'a>(&'a mut self, filter: &'a dyn Filter) -> Box<dyn Iterator<Item = &'a mut dyn Event> + 'a> {
         match self {
@@ -193,6 +201,35 @@ mod tests {
             ev.shift(Shift::from_millis(-80));
         }
         assert_eq!(srt.to_text(), "1\n00:00:00,920 --> 00:00:01,920\nx\n");
+    }
+
+    #[test]
+    fn select_by_style() {
+        let src = "[Events]\nFormat: Layer, Start, End, Style, Text\n\
+            Dialogue: 0,0:00:01.00,0:00:02.00,Default,d1\n\
+            Dialogue: 0,0:00:02.00,0:00:03.00,Sign,s1\n\
+            Comment: 0,0:00:03.00,0:00:04.00,Default,c1\n\
+            Dialogue: 0,0:00:04.00,0:00:05.00,default,d2\n\
+            Dialogue: 0,0:00:05.00,0:00:06.00,Default,d3\n\
+            Dialogue: 1,0:00:06.00,0:00:07.00,Default,d4\n";
+        let mut sub = Subtitle::parse(src, Format::Ass, TextFormat::default()).unwrap();
+        let dialogue = filter::styles(["Default"]).and(filter::not_comment());
+
+        // Default 样式的第 4 句对白（样式名不区分大小写，Comment 不计入）
+        let fourth = sub.select(&dialogue).nth(3).unwrap();
+        assert_eq!(fourth.text().plain(), "d4");
+        assert_eq!(sub.select(&dialogue).count(), 4);
+
+        // 找到后直接修改
+        sub.select_mut(&dialogue).nth(3).unwrap().shift(Shift::from_secs(1.0));
+        assert!(sub.to_text().contains("Dialogue: 1,0:00:07.00,0:00:08.00,Default,d4"));
+
+        // 组合条件：图层 1 的 Default
+        let layer1 = filter::styles(["Default"]).and(filter::layers([1]));
+        assert_eq!(
+            sub.select(&layer1).map(|e| e.text().plain()).collect::<Vec<_>>(),
+            ["d4"]
+        );
     }
 
     #[test]

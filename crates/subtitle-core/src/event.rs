@@ -83,6 +83,11 @@ pub trait Document {
         self.events_mut().nth(index)
     }
 
+    /// 符合 `filter` 的字幕（只读）。
+    fn select<'a>(&'a self, filter: &'a dyn Filter) -> impl Iterator<Item = &'a Self::Event> {
+        self.events().filter(move |e| filter.matches(*e))
+    }
+
     /// 符合 `filter` 的字幕，可对其逐条应用 [`Event`] 的操作。
     fn select_mut<'a>(&'a mut self, filter: &'a dyn Filter) -> impl Iterator<Item = &'a mut Self::Event> {
         self.events_mut().filter(move |e| filter.matches(&**e))

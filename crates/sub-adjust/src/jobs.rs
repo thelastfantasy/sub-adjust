@@ -221,6 +221,10 @@ mod tests {
 
         let report = adjust(&files, Shift(500), &filter::all());
         assert_eq!((report.succeeded.len(), report.failed.len()), (2, 1));
+        // 原地修改：输出即输入，不算"生成的新文件"
+        assert!(report.succeeded.iter().all(|(i, o)| i == o));
+        assert_eq!(report.outputs().count(), 0);
+        assert!(report.summary().contains("失败原因：\nbad.ass: "));
         assert!(
             std::fs::read_to_string(dir.join("a.srt"))
                 .unwrap()
@@ -229,6 +233,7 @@ mod tests {
 
         let report = convert(&[dir.join("a.srt")], subtitle_core::convert::DEFAULT_TEMPLATE);
         assert!(!report.has_details());
+        assert_eq!(report.outputs().collect::<Vec<_>>(), [&dir.join("a.converted.ass")]);
         assert!(
             std::fs::read_to_string(dir.join("a.converted.ass"))
                 .unwrap()
@@ -237,10 +242,38 @@ mod tests {
 
         let report = rescale(&[dir.join("b.ass")], 25.0, 50.0);
         assert!(!report.has_details(), "{}", report.summary());
+        assert_eq!(
+            report.outputs().collect::<Vec<_>>(),
+            [&dir.join("b.ass.50-converted.ass")]
+        );
         assert!(
             std::fs::read_to_string(dir.join("b.ass.50-converted.ass"))
                 .unwrap()
                 .contains("0:00:00.75,0:00:01.25")
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn positioning_note_lists_files() {
+        let dir = tempdir("note");
+        std::fs::write(dir.join("top.srt"), "1\n00:00:01,000 --> 00:00:02,000\n{\\an8}上\n").unwrap();
+        std::fs::write(dir.join("plain.srt"), "1\n00:00:01,000 --> 00:00:02,000\n下\n").unwrap();
+
+        let report = convert(
+            &scan_dir(&dir, &[Format::Srt]).unwrap(),
+            subtitle_core::convert::DEFAULT_TEMPLATE,
+        );
+        assert_eq!(report.notes.len(), 1);
+        let note = &report.notes[0];
+        assert_eq!(note.files, [dir.join("top.srt")]);
+        assert!(note.message.contains("`{\\anN}`"));
+        // 命令行输出去掉反引号，逐行列出文件
+        assert!(
+            report
+                .details()
+                .contains("以下文件含有 {\\anN} 定位标签，请检查转换结果：\n  top.srt")
         );
 
         std::fs::remove_dir_all(dir).unwrap();
