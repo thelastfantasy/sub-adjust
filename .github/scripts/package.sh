@@ -15,6 +15,8 @@ case "$target" in
         name="sub-adjust_${version}_windows-x64"
         mkdir "$stage/$name"
         cp "$bin_dir/sub-adjust.exe" "${common_files[@]}" "$stage/$name/"
+        # 控制台版改名为 .com：终端中输入 sub-adjust 时优先运行它（PATHEXT 中 .COM 在 .EXE 之前）
+        cp "$bin_dir/sub-adjust-cli.exe" "$stage/$name/sub-adjust.com"
         (cd "$stage" && 7z a -tzip "$OLDPWD/dist/$name.zip" "$name" >/dev/null)
         ;;
     *apple-darwin*)
@@ -22,8 +24,9 @@ case "$target" in
         [ "$arch" = aarch64 ] && arch=arm64
         name="sub-adjust_${version}_macos-$arch"
         app="$stage/$name/sub-adjust.app"
-        mkdir -p "$app/Contents/MacOS"
+        mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
         cp "$bin_dir/sub-adjust" "$app/Contents/MacOS/"
+        cp assets/icon.icns "$app/Contents/Resources/sub-adjust.icns"
         sed "s/@VERSION@/${version#v}/g" .github/scripts/Info.plist >"$app/Contents/Info.plist"
         # 无开发者证书时做 ad-hoc 签名，Apple Silicon 上未签名的程序无法运行
         codesign --force --deep --sign - "$app"
@@ -34,6 +37,7 @@ case "$target" in
         name="sub-adjust_${version}_linux-x64"
         mkdir "$stage/$name"
         cp "$bin_dir/sub-adjust" "${common_files[@]}" "$stage/$name/"
+        cp assets/icon.png "$stage/$name/sub-adjust.png"
         tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
         ;;
     *)

@@ -17,6 +17,8 @@
 | macOS Intel | `sub-adjust_vX.Y.Z_macos-x86_64.zip` |
 | Linux x64 | `sub-adjust_vX.Y.Z_linux-x64.tar.gz` |
 
+Windows 包中有两个程序：双击 `sub-adjust.exe` 打开图形界面（不会出现控制台窗口）；在 cmd / PowerShell 中输入 `sub-adjust ...` 时会自动运行同目录的 `sub-adjust.com`（命令行版），终端会正常等待并显示输出。建议把解压目录加入 `PATH`。
+
 macOS 版本没有经过 Apple 公证，首次打开时请在 Finder 中右键 `sub-adjust.app` → 打开，或执行 `xattr -dr com.apple.quarantine sub-adjust.app`。
 
 # 功能
@@ -54,6 +56,17 @@ sub-adjust --help
 ## Aegisub 脚本
 
 `sub_adjust.lua` 是配合 Aegisub 自动化功能使用的批量调轴脚本，用法见脚本内注释。
+
+# 代码签名策略
+
+Windows 版本的免费代码签名由 [SignPath.io](https://signpath.io) 提供，证书由 [SignPath Foundation](https://signpath.org) 颁发（申请中，通过后的版本开始签名）。
+
+- 提交者与审核者：[thelastfantasy](https://github.com/thelastfantasy)
+- 签名审批者：[thelastfantasy](https://github.com/thelastfantasy)
+
+签名的程序均由本仓库的 GitHub Actions 从源码构建（见 `.github/workflows/create-release.yml`）。
+
+隐私说明：本程序不会向任何网络系统传输信息，除非用户主动操作（例如点击「反馈问题」打开 GitHub 页面）。
 
 # 开发
 

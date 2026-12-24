@@ -7,7 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev \
         libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
         libssl-dev libzstd-dev libvulkan-dev \
-        xvfb xdotool imagemagick mesa-vulkan-drivers libvulkan1 vulkan-tools \
+        xvfb xdotool imagemagick librsvg2-bin icnsutils mesa-vulkan-drivers libvulkan1 vulkan-tools \
         fonts-noto-cjk fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/*
 
