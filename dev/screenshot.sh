@@ -23,8 +23,13 @@ trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 sleep 1
 
 # 在示例目录中启动，让"找到 N 个文件"有内容可显示
-demo=$(mktemp -d)
-cp example.ass example.srt example.ssa "$demo"/
+# DEMO_DIR 可指定已准备好的示例目录（例如用于宣传截图），否则使用临时目录和仓库里的示例字幕
+if [ -n "${DEMO_DIR:-}" ]; then
+    demo=$DEMO_DIR
+else
+    demo=$(mktemp -d)
+    cp example.ass example.srt example.ssa "$demo"/
+fi
 
 fifo=$(mktemp -u)
 mkfifo "$fifo"
