@@ -4,11 +4,11 @@
 //! 再用目标格式构造。因此 [`ToAss`]、[`ToSrt`] 可接受任何格式的文档。
 
 use crate::Error;
-use crate::ass::{AssDocument, AssEvent, Line, Section};
+use crate::ass::AssDocument;
 use crate::encoding::TextFormat;
 use crate::event::{Document, Event};
 use crate::markup::Tag;
-use crate::srt::{Cue, SrtDocument};
+use crate::srt::SrtDocument;
 
 pub trait Converter<Src: ?Sized> {
     type Output;
@@ -31,10 +31,6 @@ PlayResY: 720
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,方正隶变_GBK,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
 ";
-
-const EVENT_FORMAT: &[&str] = &[
-    "Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text",
-];
 
 /// 转换为 ASS：以 `template` 提供 `[Script Info]`、样式等元数据，所有字幕使用模板中选出的样式。
 pub struct ToAss<'a> {
@@ -64,42 +60,25 @@ pub fn pick_style<'a>(names: &[&'a str]) -> Option<&'a str> {
 impl<D: Document> Converter<D> for ToAss<'_> {
     type Output = Converted;
 
+    /// 以模板为基础，逐条用 [`Document::new_event`] 构造并 [`Document::push`] 到 `[Events]`。
     fn convert(&self, src: &D) -> Result<Converted, Error> {
         let mut doc = AssDocument::parse(
             &self.template.replace("{filename}", self.filename),
             TextFormat::default(),
         )?;
-        let style = pick_style(&doc.style_names()).unwrap_or("Default").to_owned();
-
-        if doc.section("Events").is_none() {
-            if let Some(last) = doc.sections.last_mut()
-                && !matches!(last.lines.last(), Some(Line::Raw(l)) if l.trim().is_empty())
-            {
-                last.lines.push(Line::Raw(String::new()));
-            }
-            doc.sections.push(Section::new("Events"));
-        }
-        let events = doc.section_mut("Events").unwrap();
-        let format = match events.format() {
-            Some(f) => f,
-            None => events.push_format(EVENT_FORMAT),
-        };
 
         let mut has_positioning = false;
         for ev in src.events() {
             let text = ev.text();
             has_positioning |= text.tags().any(|t| matches!(t, Tag::Align(_)));
-            let kind = if ev.is_comment() { "Comment" } else { "Dialogue" };
-            events.lines.push(Line::Event(AssEvent::new(
-                kind,
-                format.clone(),
-                ev.start(),
-                ev.end(),
-                &style,
-                &text,
-            )));
+            let mut event = doc.new_event(ev.start(), ev.end(), &text);
+            if ev.is_comment() {
+                event.set_comment(true);
+            }
+            doc.push(event);
         }
 
+        let style = pick_style(&doc.style_names()).unwrap_or("Default").to_owned();
         Ok(Converted {
             document: doc,
             style,
@@ -115,16 +94,12 @@ impl<D: Document> Converter<D> for ToSrt {
     type Output = SrtDocument;
 
     fn convert(&self, src: &D) -> Result<SrtDocument, Error> {
-        let cues = src
-            .events()
-            .filter(|e| !e.is_comment())
-            .enumerate()
-            .map(|(i, e)| Cue {
-                index: Some((i + 1).to_string()),
-                ..Cue::new(e.start(), e.end(), &e.text())
-            })
-            .collect();
-        Ok(SrtDocument::new(cues))
+        let mut out = SrtDocument::new(Vec::new());
+        for ev in src.events().filter(|e| !e.is_comment()) {
+            out.push(out.new_event(ev.start(), ev.end(), &ev.text()));
+        }
+        out.renumber();
+        Ok(out)
     }
 }
 

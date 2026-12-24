@@ -93,6 +93,7 @@ impl FpsPage {
         super::run_in_background(
             window,
             cx,
+            true,
             move || jobs::rescale(&files, source, target),
             |this, _, _| this.running = false,
         );

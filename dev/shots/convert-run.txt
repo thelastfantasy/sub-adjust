@@ -1,0 +1,6 @@
+# SRT 转 ASS，截取结果弹窗（输出文件 / 失败 / 注意）
+click label:"SRT 转 ASS"
+shot 7-convert-page
+click label:开始转换
+wait 1200
+shot 8-convert-result

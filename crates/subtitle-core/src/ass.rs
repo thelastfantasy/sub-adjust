@@ -11,9 +11,15 @@
 use std::sync::Arc;
 
 use crate::encoding::{self as text, TextFormat};
-use crate::event::{Document, Event};
+use crate::event::{Document, Event, sort_slots};
+use crate::filter::Filter;
 use crate::markup::RichText;
 use crate::{Error, Timestamp};
+
+/// 新建 `[Events]` 节时使用的 Format（ASS v4.00+ 标准字段）。
+pub(crate) const DEFAULT_EVENT_FORMAT: &[&str] = &[
+    "Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssDocument {
@@ -213,6 +219,83 @@ impl Event for AssEvent {
     fn is_comment(&self) -> bool {
         self.record.kind.eq_ignore_ascii_case("Comment")
     }
+
+    fn actor(&self) -> Option<&str> {
+        self.record.get("Name")
+    }
+
+    fn effect(&self) -> Option<&str> {
+        self.record.get("Effect")
+    }
+
+    fn field(&self, name: &str) -> Option<&str> {
+        self.record.get(name)
+    }
+
+    fn set_layer(&mut self, layer: i64) -> bool {
+        if self.record.index_of("Layer").is_some() {
+            self.set_field("Layer", &layer.to_string())
+        } else {
+            // SSA 没有 Layer 字段，与 layer() 对应地写入 Marked
+            self.set_field("Marked", &format!("Marked={layer}"))
+        }
+    }
+
+    fn set_style(&mut self, style: &str) -> bool {
+        self.set_field("Style", style)
+    }
+
+    fn set_actor(&mut self, actor: &str) -> bool {
+        self.set_field("Name", actor)
+    }
+
+    fn set_effect(&mut self, effect: &str) -> bool {
+        self.set_field("Effect", effect)
+    }
+
+    /// 仅 Dialogue 与 Comment 之间可以互相转换。
+    fn set_comment(&mut self, comment: bool) -> bool {
+        let kind = &self.record.kind;
+        if !kind.eq_ignore_ascii_case("Dialogue") && !kind.eq_ignore_ascii_case("Comment") {
+            return false;
+        }
+        self.record.kind = if comment { "Comment" } else { "Dialogue" }.to_owned();
+        true
+    }
+
+    /// 写入字段。值中不能有换行；除最后一个字段（通常是 Text）外不能含逗号，否则会破坏行结构。
+    /// 写入 Start / End 时必须是合法时间，并同步更新已解析的时间。
+    fn set_field(&mut self, name: &str, value: &str) -> bool {
+        let Some(i) = self.record.index_of(name) else {
+            return false;
+        };
+        let is_last = i + 1 == self.record.format.len();
+        if value.contains(['\n', '\r']) || (!is_last && value.contains(',')) {
+            return false;
+        }
+        if name.eq_ignore_ascii_case("Start") || name.eq_ignore_ascii_case("End") {
+            let Ok(t) = Timestamp::parse(value) else {
+                return false;
+            };
+            if name.eq_ignore_ascii_case("Start") {
+                self.start = t;
+            } else {
+                self.end = t;
+            }
+        }
+        self.record.set(name, value)
+    }
+}
+
+/// `[Events]` 节中各条事件所在的行位置。
+fn event_slots(section: &Section) -> Vec<usize> {
+    section
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| matches!(l, Line::Event(_)))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 impl Section {
@@ -337,6 +420,23 @@ impl AssDocument {
         self.sections.iter_mut().find(|s| s.is(name))
     }
 
+    /// `[Events]` 节；不存在时在文件末尾新建（与前文空一行），缺少 Format 行时写入默认 Format。
+    fn events_section_mut(&mut self) -> &mut Section {
+        if self.section("Events").is_none() {
+            if let Some(last) = self.sections.last_mut()
+                && !matches!(last.lines.last(), Some(Line::Raw(l)) if l.trim().is_empty())
+            {
+                last.lines.push(Line::Raw(String::new()));
+            }
+            self.sections.push(Section::new("Events"));
+        }
+        let events = self.section_mut("Events").expect("刚刚确保存在");
+        if events.format().is_none() {
+            events.push_format(DEFAULT_EVENT_FORMAT);
+        }
+        events
+    }
+
     /// 所有样式节（`[V4+ Styles]`、`[V4 Styles]` 等）中定义的样式名，按出现顺序。
     pub fn style_names(&self) -> Vec<&str> {
         self.sections
@@ -355,6 +455,83 @@ impl AssDocument {
 
 impl Document for AssDocument {
     type Event = AssEvent;
+
+    /// 新建 Dialogue：字段按 `[Events]` 的 Format（没有时用默认 Format），
+    /// 样式按 [`crate::convert::pick_style`] 从已定义的样式中选择（没有时为 `Default`）。
+    fn new_event(&self, start: Timestamp, end: Timestamp, text: &RichText) -> AssEvent {
+        let format = self
+            .section("Events")
+            .and_then(Section::format)
+            .unwrap_or_else(|| DEFAULT_EVENT_FORMAT.iter().map(|s| s.to_string()).collect());
+        let style = crate::convert::pick_style(&self.style_names())
+            .unwrap_or("Default")
+            .to_owned();
+        AssEvent::new("Dialogue", format, start, end, &style, text)
+    }
+
+    fn insert(&mut self, index: usize, event: AssEvent) {
+        let section = self.events_section_mut();
+        let slots = event_slots(section);
+        let at = match slots.get(index) {
+            Some(&slot) => slot,
+            None => match slots.last() {
+                Some(&last) => last + 1,
+                // 还没有事件：放在 Format 行之后
+                None => section
+                    .lines
+                    .iter()
+                    .position(|l| matches!(l, Line::Format { .. }))
+                    .map_or(section.lines.len(), |i| i + 1),
+            },
+        };
+        section.lines.insert(at, Line::Event(event));
+    }
+
+    fn push(&mut self, event: AssEvent) {
+        // 常见的逐条追加：直接定位最后一条事件，避免每次统计条数
+        let section = self.events_section_mut();
+        match section.lines.iter().rposition(|l| matches!(l, Line::Event(_))) {
+            Some(last) => section.lines.insert(last + 1, Line::Event(event)),
+            None => {
+                let at = section
+                    .lines
+                    .iter()
+                    .position(|l| matches!(l, Line::Format { .. }))
+                    .map_or(section.lines.len(), |i| i + 1);
+                section.lines.insert(at, Line::Event(event));
+            }
+        }
+    }
+
+    fn remove(&mut self, index: usize) -> Option<AssEvent> {
+        let section = self.section_mut("Events")?;
+        let slot = *event_slots(section).get(index)?;
+        match section.lines.remove(slot) {
+            Line::Event(e) => Some(e),
+            _ => unreachable!("event_slots 只包含事件行"),
+        }
+    }
+
+    fn remove_where(&mut self, filter: &dyn Filter) -> usize {
+        let Some(section) = self.section_mut("Events") else {
+            return 0;
+        };
+        let before = section.lines.len();
+        section
+            .lines
+            .retain(|l| !matches!(l, Line::Event(e) if filter.matches(e)));
+        before - section.lines.len()
+    }
+
+    fn sort_by_time(&mut self) {
+        if let Some(section) = self.section_mut("Events") {
+            let slots = event_slots(section);
+            sort_slots(&mut section.lines, &slots, |l| match l {
+                Line::Event(e) => e,
+                _ => unreachable!("event_slots 只包含事件行"),
+            });
+        }
+    }
 
     fn events(&self) -> impl Iterator<Item = &AssEvent> {
         self.section("Events").into_iter().flat_map(|s| {

@@ -96,6 +96,7 @@ impl AdjustPage {
         super::run_in_background(
             window,
             cx,
+            false,
             move || jobs::adjust(&files, shift, &*filter),
             |this, _, cx| {
                 this.running = false;

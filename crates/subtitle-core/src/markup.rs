@@ -166,14 +166,36 @@ impl RichText {
 }
 
 fn parse_override_block(block: &str, out: &mut RichText) {
-    // `{note}` 这类不含反斜杠的块是注释
-    let Some(first) = block.find('\\') else { return };
-    for raw in block[first + 1..].split('\\') {
-        let raw = raw.trim();
-        if !raw.is_empty() {
-            out.0.push(Span::Tag(parse_ass_tag(raw)));
+    for raw in split_override_tags(block) {
+        out.0.push(Span::Tag(parse_ass_tag(raw)));
+    }
+}
+
+/// 把覆盖标签块拆成单个标签（不含开头的 `\`）。
+///
+/// 以 `\` 分隔，但括号内的 `\` 属于当前标签，如 `\t(0,500,\c&H0000FF&)` 是一个标签。
+/// 第一个 `\` 之前的内容是注释（如 `{note}`），忽略。
+fn split_override_tags(block: &str) -> Vec<&str> {
+    let mut tags = Vec::new();
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i, ch) in block.char_indices() {
+        match ch {
+            '\\' if depth == 0 => {
+                if let Some(s) = start {
+                    tags.push(&block[s..i]);
+                }
+                start = Some(i + 1);
+            }
+            '(' if start.is_some() => depth += 1,
+            ')' if start.is_some() => depth = depth.saturating_sub(1),
+            _ => {}
         }
     }
+    if let Some(s) = start {
+        tags.push(&block[s..]);
+    }
+    tags.into_iter().map(str::trim).filter(|t| !t.is_empty()).collect()
 }
 
 fn parse_ass_tag(raw: &str) -> Tag {
@@ -236,38 +258,125 @@ fn parse_srt_line(line: &str, out: &mut RichText) {
             return;
         };
         match parse_srt_tag(&after[..=end]) {
-            Some(tag) => out.0.push(Span::Tag(tag)),
-            None => out.push_text(&after[..=end]),
+            SrtTag::Tag(tag) => out.0.push(Span::Tag(tag)),
+            SrtTag::Ignore => {}
+            SrtTag::Text => out.push_text(&after[..=end]),
         }
         rest = &after[end + 1..];
     }
     out.push_text(rest);
 }
 
-fn parse_srt_tag(tag: &str) -> Option<Tag> {
+/// SRT 中尖括号 / 花括号片段的解析结果。
+enum SrtTag {
+    /// 可转换的样式标签。
+    Tag(Tag),
+    /// 认识但无法转换的标签（如只设置字体、字号的 `<font>`），丢弃，不作为文字保留。
+    Ignore,
+    /// 不是已知标签（如正文中的 `a < b >`），按文字保留。
+    Text,
+}
+
+fn parse_srt_tag(tag: &str) -> SrtTag {
     if let Some(inner) = tag.strip_prefix("{\\an").and_then(|t| t.strip_suffix('}')) {
-        return inner.parse().ok().filter(|n| (1..=9).contains(n)).map(Tag::Align);
+        return match inner.trim().parse() {
+            Ok(n) if (1..=9).contains(&n) => SrtTag::Tag(Tag::Align(n)),
+            _ => SrtTag::Text,
+        };
     }
-    let inner = tag.strip_prefix('<')?.strip_suffix('>')?.trim().to_ascii_lowercase();
-    let (closing, name) = match inner.strip_prefix('/') {
-        Some(n) => (true, n.trim().to_owned()),
+    let Some(inner) = tag.strip_prefix('<').and_then(|t| t.strip_suffix('>')) else {
+        return SrtTag::Text;
+    };
+    let inner = inner.trim();
+    let (closing, inner) = match inner.strip_prefix('/') {
+        Some(rest) => (true, rest.trim_start()),
         None => (false, inner),
     };
+    let name_len = inner.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(inner.len());
+    let (name, attrs) = (inner[..name_len].to_ascii_lowercase(), &inner[name_len..]);
     match name.as_str() {
-        "i" => Some(Tag::Italic(!closing)),
-        "b" => Some(Tag::Bold(!closing)),
-        "u" => Some(Tag::Underline(!closing)),
-        "s" => Some(Tag::Strike(!closing)),
-        "font" if closing => Some(Tag::Color(None)),
-        n if !closing && n.starts_with("font") => {
-            let value = n.split("color=").nth(1)?;
-            let hex = value.trim_start_matches(['"', '\'', ' ', '#']);
-            let hex = hex.get(..6).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
-            let v = u32::from_str_radix(hex, 16).ok()?;
-            Some(Tag::Color(Some(Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))))
-        }
-        _ => None,
+        "i" => SrtTag::Tag(Tag::Italic(!closing)),
+        "b" => SrtTag::Tag(Tag::Bold(!closing)),
+        "u" => SrtTag::Tag(Tag::Underline(!closing)),
+        "s" => SrtTag::Tag(Tag::Strike(!closing)),
+        "font" if closing => SrtTag::Tag(Tag::Color(None)),
+        "font" => html_attrs(attrs)
+            .into_iter()
+            .find(|(k, _)| k == "color")
+            .and_then(|(_, v)| html_color(&v))
+            .map_or(SrtTag::Ignore, |rgb| SrtTag::Tag(Tag::Color(Some(rgb)))),
+        _ => SrtTag::Text,
     }
+}
+
+/// 解析 HTML 风格的属性列表：`a="1" b='2' c=3 d`，等号两侧可有空格，属性名转为小写。
+fn html_attrs(s: &str) -> Vec<(String, String)> {
+    let mut attrs = Vec::new();
+    let mut rest = s.trim_start();
+    while !rest.is_empty() {
+        let name_end = rest.find(|c: char| c == '=' || c.is_whitespace()).unwrap_or(rest.len());
+        if name_end == 0 && !rest.starts_with('=') {
+            break;
+        }
+        let name = rest[..name_end].to_ascii_lowercase();
+        rest = rest[name_end..].trim_start();
+        let mut value = String::new();
+        if let Some(after_eq) = rest.strip_prefix('=') {
+            let after_eq = after_eq.trim_start();
+            let (v, remaining) = match after_eq.chars().next() {
+                Some(q @ ('"' | '\'')) => {
+                    let body = &after_eq[1..];
+                    let end = body.find(q).unwrap_or(body.len());
+                    (&body[..end], body.get(end + 1..).unwrap_or(""))
+                }
+                _ => {
+                    let end = after_eq.find(char::is_whitespace).unwrap_or(after_eq.len());
+                    after_eq.split_at(end)
+                }
+            };
+            value = v.to_owned();
+            rest = remaining.trim_start();
+        }
+        if !name.is_empty() {
+            attrs.push((name, value));
+        }
+    }
+    attrs
+}
+
+/// HTML 颜色：`#rrggbb`、`#rgb`（`#` 可省略）或常见颜色名。
+fn html_color(v: &str) -> Option<Rgb> {
+    let v = v.trim();
+    let hex = v.strip_prefix('#').unwrap_or(v);
+    if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let n = u32::from_str_radix(hex, 16).ok()?;
+        return match hex.len() {
+            6 => Some(Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)),
+            3 => {
+                let d = |x: u32| ((x & 0xF) * 17) as u8;
+                Some(Rgb(d(n >> 8), d(n >> 4), d(n)))
+            }
+            _ => None,
+        };
+    }
+    let rgb = match v.to_ascii_lowercase().as_str() {
+        "white" => (255, 255, 255),
+        "black" => (0, 0, 0),
+        "red" => (255, 0, 0),
+        "lime" => (0, 255, 0),
+        "green" => (0, 128, 0),
+        "blue" => (0, 0, 255),
+        "yellow" => (255, 255, 0),
+        "cyan" | "aqua" => (0, 255, 255),
+        "magenta" | "fuchsia" => (255, 0, 255),
+        "gray" | "grey" => (128, 128, 128),
+        "silver" => (192, 192, 192),
+        "orange" => (255, 165, 0),
+        "purple" => (128, 0, 128),
+        "pink" => (255, 192, 203),
+        _ => return None,
+    };
+    Some(Rgb(rgb.0, rgb.1, rgb.2))
 }
 
 fn write_srt_tag(tag: &Tag, out: &mut String) {
@@ -325,6 +434,76 @@ mod tests {
             t.to_srt(),
             ["{\\an8}<i>斜体</i> <font color=\"#ff8000\">色</font>", "a < b"]
         );
+    }
+
+    #[test]
+    fn nested_backslash_in_override_tag() {
+        let t = RichText::parse_ass(r"{\t(0,500,\c&H0000FF&)\i1}x");
+        assert_eq!(
+            t.0,
+            [
+                Span::Tag(Tag::Unknown(r"t(0,500,\c&H0000FF&)".into())),
+                Span::Tag(Tag::Italic(true)),
+                Span::Text("x".into()),
+            ]
+        );
+        assert_eq!(t.to_ass(), r"{\t(0,500,\c&H0000FF&)\i1}x");
+    }
+
+    #[test]
+    fn srt_font_variants() {
+        let color = |s: &str| {
+            let t = RichText::parse_srt(&[s]);
+            (t.tags().find(|t| matches!(t, Tag::Color(Some(_)))).cloned(), t.plain())
+        };
+        let red = Some(Tag::Color(Some(Rgb(255, 0, 0))));
+        assert_eq!(color(r##"<font color="#ff0000">a</font>"##), (red.clone(), "a".into()));
+        assert_eq!(
+            color(r##"<font color = "#ff0000">a</font>"##),
+            (red.clone(), "a".into())
+        );
+        assert_eq!(
+            color(r##"<FONT face="Arial" COLOR='red' size=20>a</font>"##),
+            (red.clone(), "a".into())
+        );
+        assert_eq!(color(r##"<font color=#f00>a</font>"##), (red, "a".into()));
+        // 无法转换的 font 丢弃，不残留在文字中
+        assert_eq!(color(r##"<font face="楷体">a</font>"##), (None, "a".into()));
+        // 非标签的尖括号保留为文字
+        assert_eq!(RichText::parse_srt(&["1 < 2 > 0"]).plain(), "1 < 2 > 0");
+    }
+
+    #[test]
+    fn html_attr_and_color_edge_cases() {
+        assert_eq!(
+            html_attrs(r#" a="1 2"  b='x' c=3 d e = "y" "#),
+            [("a", "1 2"), ("b", "x"), ("c", "3"), ("d", ""), ("e", "y")].map(|(k, v)| (k.to_owned(), v.to_owned()))
+        );
+        assert_eq!(
+            html_attrs(r#"a="unterminated"#),
+            [("a".to_owned(), "unterminated".to_owned())]
+        );
+        assert!(html_attrs("  ").is_empty());
+
+        assert_eq!(html_color("#0f8"), Some(Rgb(0, 0xff, 0x88)));
+        assert_eq!(html_color("00FF00"), Some(Rgb(0, 255, 0)));
+        assert_eq!(html_color(" Grey "), Some(Rgb(128, 128, 128)));
+        for bad in ["", "#12345", "#gggggg", "transparent", "rgb(1,2,3)"] {
+            assert_eq!(html_color(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn override_tag_splitting_edge_cases() {
+        assert_eq!(
+            split_override_tags(r"\pos(10,20)\fad(100,200)"),
+            ["pos(10,20)", "fad(100,200)"]
+        );
+        assert_eq!(split_override_tags(r"note\b1"), ["b1"]);
+        assert_eq!(split_override_tags("note only"), Vec::<&str>::new());
+        // 括号不配对时不崩溃，剩余部分归入最后一个标签
+        assert_eq!(split_override_tags(r"\t(\i1"), [r"t(\i1"]);
+        assert_eq!(split_override_tags(r"\i1)\b1"), ["i1)", "b1"]);
     }
 
     #[test]

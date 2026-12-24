@@ -65,7 +65,19 @@ impl Format {
     }
 }
 
+/// 把对 [`Subtitle`] 的调用分派到具体格式的文档。
+macro_rules! dispatch {
+    ($self:expr, $doc:ident => $body:expr) => {
+        match $self {
+            Subtitle::Srt($doc) => $body,
+            Subtitle::Ass($doc) => $body,
+        }
+    };
+}
+
 /// 任意受支持格式的字幕文档，按扩展名分派到具体的 [`Document`] 实现。
+///
+/// 提供与 [`Document`] 对应的完整增删查改操作，调用方无需区分具体格式。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subtitle {
     Srt(SrtDocument),
@@ -134,12 +146,98 @@ impl Subtitle {
         }
     }
 
+    /// 符合 `filter` 的字幕（只读）。
+    pub fn select<'a>(&'a self, filter: &'a dyn Filter) -> Box<dyn Iterator<Item = &'a dyn Event> + 'a> {
+        match self {
+            Self::Srt(d) => Box::new(d.select(filter).map(|e| e as &dyn Event)),
+            Self::Ass(d) => Box::new(d.select(filter).map(|e| e as &dyn Event)),
+        }
+    }
+
     /// 符合 `filter` 的字幕，可对其逐条应用 [`Event`] 的操作。
     pub fn select_mut<'a>(&'a mut self, filter: &'a dyn Filter) -> Box<dyn Iterator<Item = &'a mut dyn Event> + 'a> {
         match self {
             Self::Srt(d) => Box::new(d.select_mut(filter).map(|e| e as &mut dyn Event)),
             Self::Ass(d) => Box::new(d.select_mut(filter).map(|e| e as &mut dyn Event)),
         }
+    }
+
+    // ---- 增 ----
+
+    /// 按本文档的格式新建一条字幕，插入到第 `index` 条之前（`index` 不小于条数时追加到最后），
+    /// 返回插入的字幕以便继续设置属性。
+    pub fn insert_new(&mut self, index: usize, start: Timestamp, end: Timestamp, text: &RichText) -> &mut dyn Event {
+        let at = index.min(self.len());
+        dispatch!(self, d => {
+            let event = d.new_event(start, end, text);
+            d.insert(at, event);
+            d.event_mut(at).expect("刚刚插入") as &mut dyn Event
+        })
+    }
+
+    /// 按本文档的格式新建一条字幕并追加到最后。
+    pub fn push_new(&mut self, start: Timestamp, end: Timestamp, text: &RichText) -> &mut dyn Event {
+        let len = self.len();
+        self.insert_new(len, start, end, text)
+    }
+
+    // ---- 删 ----
+
+    /// 删除第 `index` 条字幕，返回是否存在。
+    pub fn remove(&mut self, index: usize) -> bool {
+        dispatch!(self, d => d.remove(index).is_some())
+    }
+
+    /// 删除符合 `filter` 的字幕，返回删除的条数。
+    pub fn remove_where(&mut self, filter: &dyn Filter) -> usize {
+        dispatch!(self, d => d.remove_where(filter))
+    }
+
+    /// 删除全部字幕（保留文件头、样式等其他内容），返回删除的条数。
+    pub fn clear(&mut self) -> usize {
+        dispatch!(self, d => d.clear())
+    }
+
+    // ---- 查 ----
+
+    pub fn len(&self) -> usize {
+        dispatch!(self, d => d.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 第 `index` 条字幕。
+    pub fn event(&self, index: usize) -> Option<&dyn Event> {
+        dispatch!(self, d => d.event(index).map(|e| e as &dyn Event))
+    }
+
+    /// 第一条符合 `filter` 的字幕。
+    pub fn find(&self, filter: &dyn Filter) -> Option<&dyn Event> {
+        dispatch!(self, d => d.find(filter).map(|e| e as &dyn Event))
+    }
+
+    /// 第一条符合 `filter` 的字幕（可修改）。
+    pub fn find_mut(&mut self, filter: &dyn Filter) -> Option<&mut dyn Event> {
+        dispatch!(self, d => d.find_mut(filter).map(|e| e as &mut dyn Event))
+    }
+
+    /// 第一条符合 `filter` 的字幕的序号。
+    pub fn position(&self, filter: &dyn Filter) -> Option<usize> {
+        dispatch!(self, d => d.position(filter))
+    }
+
+    /// 所有符合 `filter` 的字幕的序号。
+    pub fn positions(&self, filter: &dyn Filter) -> Vec<usize> {
+        dispatch!(self, d => d.positions(filter))
+    }
+
+    // ---- 改 ----
+
+    /// 按开始时间（相同时按结束时间）稳定排序。
+    pub fn sort_by_time(&mut self) {
+        dispatch!(self, d => d.sort_by_time())
     }
 
     /// 对符合 `filter` 的字幕应用 `transform`，返回调整的条数。
@@ -193,6 +291,35 @@ mod tests {
             ev.shift(Shift::from_millis(-80));
         }
         assert_eq!(srt.to_text(), "1\n00:00:00,920 --> 00:00:01,920\nx\n");
+    }
+
+    #[test]
+    fn select_by_style() {
+        let src = "[Events]\nFormat: Layer, Start, End, Style, Text\n\
+            Dialogue: 0,0:00:01.00,0:00:02.00,Default,d1\n\
+            Dialogue: 0,0:00:02.00,0:00:03.00,Sign,s1\n\
+            Comment: 0,0:00:03.00,0:00:04.00,Default,c1\n\
+            Dialogue: 0,0:00:04.00,0:00:05.00,default,d2\n\
+            Dialogue: 0,0:00:05.00,0:00:06.00,Default,d3\n\
+            Dialogue: 1,0:00:06.00,0:00:07.00,Default,d4\n";
+        let mut sub = Subtitle::parse(src, Format::Ass, TextFormat::default()).unwrap();
+        let dialogue = filter::styles(["Default"]).and(filter::not_comment());
+
+        // Default 样式的第 4 句对白（样式名不区分大小写，Comment 不计入）
+        let fourth = sub.select(&dialogue).nth(3).unwrap();
+        assert_eq!(fourth.text().plain(), "d4");
+        assert_eq!(sub.select(&dialogue).count(), 4);
+
+        // 找到后直接修改
+        sub.select_mut(&dialogue).nth(3).unwrap().shift(Shift::from_secs(1.0));
+        assert!(sub.to_text().contains("Dialogue: 1,0:00:07.00,0:00:08.00,Default,d4"));
+
+        // 组合条件：图层 1 的 Default
+        let layer1 = filter::styles(["Default"]).and(filter::layers([1]));
+        assert_eq!(
+            sub.select(&layer1).map(|e| e.text().plain()).collect::<Vec<_>>(),
+            ["d4"]
+        );
     }
 
     #[test]
