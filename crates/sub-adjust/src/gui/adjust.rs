@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
-use gpui_kit::component::checkbox::Checkbox;
+use super::controls::{Checkbox, Radio, RadioGroup};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Window, div};

@@ -3,6 +3,7 @@
 //! 每个页面由 [`page`] 组织为"标题 → 分组内容 → 底部操作栏"。
 
 mod adjust;
+mod controls;
 mod convert;
 mod fps;
 mod selection;
@@ -10,9 +11,9 @@ mod workdir;
 
 use std::path::{Path, PathBuf};
 
+use controls::Checkbox;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::notification::Notification;
