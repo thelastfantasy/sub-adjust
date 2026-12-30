@@ -54,6 +54,7 @@ pub fn detect(env: &Env, writable: impl Fn(&Path) -> bool) -> Result<Kind, Strin
             if env.arch != "x86_64" {
                 return Err(format!("不支持的架构 {}", env.arch));
             }
+            expect_file_name(exe, &["sub-adjust.exe", "sub-adjust-cli.exe"])?;
             Kind::Windows {
                 dir: parent_of(exe).ok_or("程序路径无效")?,
             }
@@ -91,22 +92,42 @@ pub fn detect(env: &Env, writable: impl Fn(&Path) -> bool) -> Result<Kind, Strin
                     file: file.clone(),
                     arch,
                 },
-                None => Kind::LinuxPortable {
-                    dir: parent_of(exe).ok_or("程序路径无效")?,
-                    arch,
-                },
+                None => {
+                    expect_file_name(exe, &["sub-adjust"])?;
+                    Kind::LinuxPortable {
+                        dir: parent_of(exe).ok_or("程序路径无效")?,
+                        arch,
+                    }
+                }
             }
         }
         other => return Err(format!("不支持的系统 {other}")),
     };
     let parent = kind.parent();
-    if !matches!(kind, Kind::MacApp { .. }) && crate::gui::workdir::is_installed_location(&parent) {
+    // AppImage 是用户自己放置的单个文件，放在哪里都只看目录是否可写（.app 已在上面检查过）
+    let check_location = !matches!(kind, Kind::MacApp { .. } | Kind::AppImage { .. });
+    if check_location && crate::gui::workdir::is_installed_location_on(&parent, env.os) {
         return Err(format!("{} 是安装目录，请用安装程序或包管理器更新", parent.display()));
     }
     if !writable(&parent) {
         return Err(format!("没有 {} 的写入权限", parent.display()));
     }
     Ok(kind)
+}
+
+/// 便携版按固定文件名替换（更新包里就是这些名字），程序被改了名时不更新：
+/// 否则会在旁边新建一个 `sub-adjust` 并启动它，改了名的程序一直是旧版。
+fn expect_file_name(exe: &Path, names: &[&str]) -> Result<(), String> {
+    let s = exe.to_string_lossy();
+    let name = s.rsplit(['/', '\\']).next().unwrap_or_default();
+    if names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "程序文件已改名为 {name}，无法自动更新；请把它改回 {} 或重新下载",
+            names[0]
+        ))
+    }
 }
 
 /// 上一级目录。同时识别 `/` 与 `\\`，便于在任意平台上测试 Windows 路径。
@@ -356,6 +377,45 @@ mod tests {
             ..env("windows", r"D:\a\sub-adjust.exe")
         };
         assert!(detect(&arm_windows, ok).is_err());
+    }
+
+    #[test]
+    fn appimage_anywhere_writable_is_updated() {
+        let ok = |_: &Path| true;
+        // AppImageLauncher 默认集成到 ~/Applications，Gear Lever 用 ~/AppImages
+        for file in [
+            "/home/u/Applications/sub-adjust_2.4.0_linux-x86_64_0123abcd.AppImage",
+            "/home/u/AppImages/sub-adjust.appimage",
+            "/opt/apps/sub-adjust.AppImage",
+        ] {
+            let env = Env {
+                appimage: Some(PathBuf::from(file)),
+                ..env("linux", "/tmp/.mount_xyz/usr/bin/sub-adjust")
+            };
+            assert!(detect(&env, ok).is_ok(), "{file}");
+            assert!(detect(&env, |_| false).is_err(), "{file} 不可写");
+        }
+        // 解压版放在名为 Applications 的目录也照常更新（只有 macOS 才把它当安装位置）
+        assert!(detect(&env("linux", "/home/u/Applications/sub-adjust/sub-adjust"), ok).is_ok());
+        assert!(detect(&env("linux", "/home/u/Applications/sub-adjust"), ok).is_ok());
+    }
+
+    #[test]
+    fn renamed_portable_executables_are_skipped() {
+        let ok = |_: &Path| true;
+        let err = detect(&env("linux", "/home/u/bin/subadj"), ok).unwrap_err();
+        assert!(err.contains("subadj"), "{err}");
+        assert!(detect(&env("windows", r"D:\tools\字幕.exe"), ok).is_err());
+        // 控制台版执行 update、大小写不同都算原来的名字
+        for exe in [r"D:\tools\sub-adjust-cli.exe", r"D:\tools\Sub-Adjust.EXE"] {
+            assert_eq!(
+                detect(&env("windows", exe), ok),
+                Ok(Kind::Windows {
+                    dir: PathBuf::from(r"D:\tools")
+                }),
+                "{exe}"
+            );
+        }
     }
 
     fn temp(name: &str) -> PathBuf {
