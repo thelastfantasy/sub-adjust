@@ -5,6 +5,7 @@
 //! - `sub-adjust-cli`：控制台程序，Windows 下在 cmd / PowerShell 中使用，
 //!   终端会正常等待，输出与退出码都符合预期。
 
+pub mod changelog;
 pub mod cli;
 pub mod gui;
 pub mod jobs;

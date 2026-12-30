@@ -2,7 +2,8 @@ name: Create Tag and Release
 
 # 发布方式：
 # 1. 从名为 vX.Y.Z（或 vX.Y.Z-后缀）的分支向 main 提 PR，合并后自动打 tag 并发布；
-#    其他分支的 PR 合并时不发布。
+#    其他分支的 PR 合并时不发布。PR 中要带上 CHANGELOG.md 的条目（dev/changelog-from-pr.sh <PR 编号>），
+#    Changelog workflow 检查它与 PR 描述一致。
 # 2. 在 Actions 页面手动运行，填写版本号（可选填 PR 编号，用该 PR 的描述作为发布说明）。
 on:
   pull_request:
@@ -64,6 +65,20 @@ jobs:
             exit 1
           else
             echo "分支 '$source' 不是 vX.Y.Z 格式，不发布。"
+          fi
+        shell: bash
+
+      # 发布 PR 中应已带上 CHANGELOG.md 的条目（Changelog workflow 检查过内容）；这里再确认一次，
+      # 避免发布出"更新历史"里没有自己的版本
+      - name: Check CHANGELOG.md
+        if: ${{ steps.version.outputs.version != '' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          top=$(grep -m1 -E '^## ' CHANGELOG.md | awk '{print $2}')
+          if [ "$top" != "$VERSION" ]; then
+            echo "::error file=CHANGELOG.md::CHANGELOG.md 最上面是 '$top'，应为 $VERSION。请提 PR 补上（dev/changelog-from-pr.sh），合并后手动运行本 workflow 发布"
+            exit 1
           fi
         shell: bash
 

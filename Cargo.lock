@@ -6071,7 +6071,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "release-tool"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6892,7 +6892,7 @@ dependencies = [
 
 [[package]]
 name = "sub-adjust"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6915,7 +6915,7 @@ dependencies = [
 
 [[package]]
 name = "subtitle-core"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "chardetng",
  "encoding_rs",

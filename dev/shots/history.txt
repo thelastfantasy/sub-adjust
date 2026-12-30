@@ -1,0 +1,61 @@
+# 更新历史：点击侧边栏底部的版本号打开，滚动到旧版本
+shot history-1-default
+move 400 300
+move label:"sub-adjust v2.4.0"
+sleep 1.5
+shot history-2-version-hover
+click label:"sub-adjust v2.4.0"
+wait 800
+shot history-3-dialog
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+wait 500
+shot history-4-dialog-scrolled
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+scroll 440 300 0 -300
+wait 500
+shot history-5-dialog-oldest
