@@ -220,6 +220,7 @@ fn reports_up_to_date() {
 
 /// 为手动测试界面中的自动重启生成一套签名的更新文件（不参与常规测试）：
 /// `SUB_ADJUST_FIXTURE=<输出目录> FIXTURE_BINARY=<新版程序> cargo test --test update_e2e -- --ignored make_fixture`
+/// （可选 `FIXTURE_VERSION=<版本号>`，默认 9.9.9；`FIXTURE_NOTES=<更新说明文件>`）
 /// 输出目录中会有 latest.json、签名、更新包与公钥 pubkey.txt。
 #[test]
 #[ignore]
@@ -229,13 +230,15 @@ fn make_fixture() {
     fs::create_dir_all(&out).unwrap();
     let key = keypair();
     let payload = tar_gz(&[("sub-adjust".to_owned(), binary)]);
-    let file = "sub-adjust_v9.9.9_update_linux-x86_64.tar.gz";
+    let version = env::var("FIXTURE_VERSION").unwrap_or_else(|_| "9.9.9".into());
+    let file = format!("sub-adjust_v{version}_update_linux-x86_64.tar.gz");
     let manifest = serde_json::to_vec(&serde_json::json!({
-        "version": "9.9.9",
+        "version": version,
+        "notes": env::var("FIXTURE_NOTES").map(|f| fs::read_to_string(f).unwrap()).unwrap_or_default(),
         "packages": { "linux-x86_64": { "file": file, "size": payload.len(), "sha256": sha256(&payload) } },
     }))
     .unwrap();
-    fs::write(out.join(file), &payload).unwrap();
+    fs::write(out.join(&file), &payload).unwrap();
     fs::write(out.join("latest.json.sig"), BASE64.encode(key.sign(&manifest).as_ref())).unwrap();
     fs::write(out.join("latest.json"), manifest).unwrap();
     fs::write(out.join("pubkey.txt"), BASE64.encode(key.public_key().as_ref())).unwrap();

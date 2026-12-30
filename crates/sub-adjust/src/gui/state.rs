@@ -1,4 +1,4 @@
-//! 自动更新重启时保存 / 恢复的界面状态：当前页面、各页的目录、勾选与输入内容。
+//! 自动更新重启时保存 / 恢复的界面状态：窗口位置与大小、当前页面、各页的目录、勾选与输入内容。
 
 use std::path::PathBuf;
 
@@ -9,10 +9,25 @@ use crate::update;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub window: Option<WindowState>,
     pub page: usize,
     pub adjust: AdjustState,
     pub convert: ConvertState,
     pub fps: FpsState,
+    /// 更新到的版本的更新内容，新窗口据此显示"已更新到 x.y.z"。
+    #[serde(default)]
+    pub update_notes: Option<String>,
+}
+
+/// 窗口位置与大小（逻辑像素）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

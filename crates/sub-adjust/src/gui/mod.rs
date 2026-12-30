@@ -8,6 +8,7 @@ mod convert;
 mod fps;
 mod selection;
 mod state;
+mod updater;
 pub(crate) mod workdir;
 
 use std::path::{Path, PathBuf};
@@ -31,12 +32,12 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
-    WindowBounds, WindowOptions, div, px, size,
+    WindowBounds, WindowOptions, div, point, px, size,
 };
 use subtitle_core::Format;
 
 use crate::jobs::{self, Report};
-use crate::update::{self, Outcome};
+use crate::update;
 use selection::{Check, FileSelection, Row};
 
 const ISSUES_URL: &str = "https://github.com/thelastfantasy/sub-adjust/issues";
@@ -82,9 +83,21 @@ pub fn run() {
         gpui_kit::init(cx);
         // 内容可滚动时始终显示（细）滚动条，而不是只在滚动时短暂出现
         Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
-        let bounds = Bounds::centered(None, size(px(880.), px(640.)), cx);
+        // 自动更新重启后，新窗口出现在原来的位置、保持原来的大小
+        let restored = state::take();
+        let window_bounds = match restored.as_ref().and_then(|s| s.window) {
+            Some(w) => {
+                let bounds = Bounds::new(point(px(w.x), px(w.y)), size(px(w.width), px(w.height)));
+                if w.maximized {
+                    WindowBounds::Maximized(bounds)
+                } else {
+                    WindowBounds::Windowed(bounds)
+                }
+            }
+            None => WindowBounds::Windowed(Bounds::centered(None, size(px(880.), px(640.)), cx)),
+        };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             window_min_size: Some(size(px(720.), px(560.))),
             titlebar: Some(gpui_kit::TitlebarOptions {
                 title: Some(format!("sub-adjust v{}", env!("CARGO_PKG_VERSION")).into()),
@@ -92,7 +105,10 @@ pub fn run() {
             }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(window, cx))).detach_and_log_err(cx);
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| MainView::new(restored, window, cx))
+        })
+        .detach_and_log_err(cx);
     });
 }
 
@@ -128,12 +144,12 @@ struct MainView {
     adjust: Entity<adjust::AdjustPage>,
     convert: Entity<convert::ConvertPage>,
     fps: Entity<fps::FpsPage>,
+    update: updater::Status,
 }
 
 impl MainView {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // 自动更新重启后，恢复重启前的页面、目录、勾选与输入内容
-        let restored = state::take();
+    /// `restored` 为自动更新重启前保存的界面状态：恢复页面、目录、勾选与输入内容。
+    fn new(restored: Option<state::Snapshot>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial = workdir::initial_dir();
         let dir_or_initial = |dir: Option<&PathBuf>| dir.filter(|d| d.is_dir()).cloned().unwrap_or(initial.clone());
         let adjust_dir = dir_or_initial(restored.as_ref().map(|s| &s.adjust.dir));
@@ -143,14 +159,18 @@ impl MainView {
             adjust: cx.new(|cx| adjust::AdjustPage::new(adjust_dir, window, cx)),
             convert: cx.new(|cx| convert::ConvertPage::new(convert_dir, window, cx)),
             fps: cx.new(|cx| fps::FpsPage::new(window, cx)),
+            update: updater::Status::default(),
         };
         if let Some(s) = restored {
             view.page = Page::ALL.get(s.page).copied().unwrap_or(Page::Adjust);
             view.adjust.update(cx, |page, cx| page.restore(&s.adjust, window, cx));
             view.convert.update(cx, |page, cx| page.restore(&s.convert, window, cx));
             view.fps.update(cx, |page, cx| page.restore(&s.fps, window, cx));
+            if let Some(notes) = s.update_notes {
+                updater::notify_updated(notes, window, cx);
+            }
         }
-        start_updater(window, cx);
+        updater::start(window, cx);
         update::report_started();
         view
     }
@@ -159,12 +179,25 @@ impl MainView {
         self.adjust.read(cx).is_running() || self.convert.read(cx).is_running() || self.fps.read(cx).is_running()
     }
 
-    fn snapshot(&self, cx: &App) -> state::Snapshot {
+    fn snapshot(&self, window: &Window, cx: &App) -> state::Snapshot {
+        let (bounds, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) => (b, true),
+            WindowBounds::Fullscreen(b) => (b, false),
+        };
         state::Snapshot {
+            window: Some(state::WindowState {
+                x: bounds.origin.x.into(),
+                y: bounds.origin.y.into(),
+                width: bounds.size.width.into(),
+                height: bounds.size.height.into(),
+                maximized,
+            }),
             page: Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0),
             adjust: self.adjust.read(cx).snapshot(cx),
             convert: self.convert.read(cx).snapshot(cx),
             fps: self.fps.read(cx).snapshot(cx),
+            update_notes: None,
         }
     }
 
@@ -206,7 +239,8 @@ impl MainView {
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
                                         .child(concat!("sub-adjust v", env!("CARGO_PKG_VERSION"))),
-                                ),
+                                )
+                                .children(updater::badge(self, cx)),
                         ),
                 ),
             )
@@ -807,7 +841,6 @@ fn notify_error(message: &str, window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::error(message.to_owned()), cx);
 }
 
-/// 在后台线程执行 `job`，完成后回到 UI 线程调用 `done`。
 /// 自动更新正在替换文件、即将重启；此时不再开始新的任务。
 static RESTARTING: AtomicBool = AtomicBool::new(false);
 
@@ -845,59 +878,7 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
-/// 后台自动更新：启动 10 秒后检查，之后每 6 小时检查一次。下载校验完成后，
-/// 等当前任务结束，保存界面状态，替换文件并启动新版本，新版本正常打开后本进程退出。
-fn start_updater(window: &mut Window, cx: &mut Context<MainView>) {
-    let config = match update::Config::from_env() {
-        Ok(config) => config,
-        Err(reason) => return log::info!("不检查更新：{reason}"),
-    };
-    cx.spawn_in(window, async move |this, cx| {
-        cx.background_executor().timer(Duration::from_secs(10)).await;
-        loop {
-            let cfg = config.clone();
-            match blocking(cx, move || update::prepare(&cfg)).await {
-                Some(Ok(Outcome::Ready(ready))) => {
-                    // 等待正在进行的任务结束；空闲时立刻标记"即将重启"，之后不再开始新任务
-                    let snapshot = loop {
-                        let Ok(state) = this.update(cx, |view, cx| {
-                            (!view.busy(cx)).then(|| {
-                                RESTARTING.store(true, Ordering::SeqCst);
-                                view.snapshot(cx)
-                            })
-                        }) else {
-                            return;
-                        };
-                        match state {
-                            Some(snapshot) => break snapshot,
-                            None => cx.background_executor().timer(Duration::from_secs(1)).await,
-                        }
-                    };
-                    let restore = state::save(&snapshot);
-                    match blocking(cx, move || ready.install_and_relaunch(restore.as_deref())).await {
-                        Some(Ok(_)) => {
-                            let _ = cx.update(|_, cx| cx.quit());
-                            return;
-                        }
-                        Some(Err(e)) => update::log(&format!("更新失败：{e:#}")),
-                        None => update::log("更新线程异常退出"),
-                    }
-                    RESTARTING.store(false, Ordering::SeqCst);
-                }
-                Some(Ok(Outcome::UpToDate)) => update::log("已是最新版本"),
-                Some(Ok(Outcome::Skipped(reason))) => {
-                    update::log(&format!("不自动更新：{reason}"));
-                    return;
-                }
-                Some(Err(e)) => update::log(&format!("检查更新失败：{e:#}")),
-                None => update::log("更新线程异常退出"),
-            }
-            cx.background_executor().timer(Duration::from_secs(6 * 3600)).await;
-        }
-    })
-    .detach();
-}
-
+/// 在后台线程执行 `job`，完成后回到 UI 线程调用 `done`。
 fn run_in_background<V: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,

@@ -164,7 +164,7 @@ fn self_update() -> anyhow::Result<()> {
     match update::prepare(&config)? {
         Outcome::UpToDate => println!("已是最新版本"),
         Outcome::Skipped(reason) => println!("无法自动更新：{reason}"),
-        Outcome::Ready(ready) => println!("已更新到 {}", ready.install()?),
+        Outcome::Available(available) => println!("已更新到 {}", available.stage()?.install()?),
     }
     Ok(())
 }

@@ -175,7 +175,7 @@ fn fetch_to(client: &Client, url: &str, part: &Path, size: u64) -> anyhow::Resul
     Ok(())
 }
 
-fn verify_file(path: &Path, pkg: &Package) -> anyhow::Result<()> {
+pub(super) fn verify_file(path: &Path, pkg: &Package) -> anyhow::Result<()> {
     let len = fs::metadata(path)?.len();
     if len != pkg.size {
         bail!("大小不符：{len} / {}", pkg.size);

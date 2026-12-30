@@ -23,6 +23,9 @@ pub const PUBLIC_KEY: &str = include_str!("public_key.txt");
 pub struct Manifest {
     /// 不带 `v` 前缀的版本号，例如 `2.4.0`。
     pub version: String,
+    /// 更新内容（Markdown），来自发布说明。
+    #[serde(default)]
+    pub notes: String,
     /// 平台标识（见 [`crate::update::install::Kind::package_key`]）→ 更新包。
     pub packages: BTreeMap<String, Package>,
 }
@@ -105,6 +108,7 @@ pub(crate) mod tests {
         );
         serde_json::to_vec(&Manifest {
             version: "9.9.9".into(),
+            notes: "## 新功能\n- 一键更新".into(),
             packages,
         })
         .unwrap()
@@ -121,6 +125,7 @@ pub(crate) mod tests {
         let json = sample();
         let m = verify(&json, &sign(&key, &json), key.public_key().as_ref()).unwrap();
         assert_eq!(m.version, "9.9.9");
+        assert_eq!(m.notes, "## 新功能\n- 一键更新");
         assert_eq!(
             m.packages["windows-x64"].sha256,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -150,6 +155,14 @@ pub(crate) mod tests {
         for json in [&br#"{"version":"abc","packages":{}}"#[..], b"[]"] {
             assert!(verify(json, &sign(&key, json), key.public_key().as_ref()).is_err());
         }
+    }
+
+    #[test]
+    fn notes_are_optional() {
+        let key = keypair();
+        let json = br#"{"version":"9.9.9","packages":{}}"#;
+        let m = verify(json, &sign(&key, json), key.public_key().as_ref()).unwrap();
+        assert_eq!(m.notes, "");
     }
 
     #[test]

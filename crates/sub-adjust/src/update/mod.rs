@@ -1,5 +1,6 @@
-//! 自动更新：后台检查 → 下载 → 校验 → 替换 → 重启，全程静默。
+//! 自动更新：后台检查 → 下载 → 校验，然后等用户点击"立即更新"才替换 → 重启。
 //!
+//! - 下载好的更新包只放在缓存目录里；用户不确认，安装位置的文件不会有任何改动。
 //! - 版本信息 `latest.json` 必须有正确的 Ed25519 签名，更新包按其中的 SHA-256 校验（[`manifest`]）。
 //! - 依次尝试 jsDelivr、GitHub、公共加速代理，照顾国内网络（[`net`]）。
 //! - 只更新便携版本，安装目录交给安装程序或包管理器（[`install`]）。
@@ -101,18 +102,62 @@ pub enum Outcome {
     UpToDate,
     /// 当前安装方式不支持自动更新，或上次更新到该版本失败。
     Skipped(String),
-    Ready(Ready),
+    Available(Available),
 }
 
-/// 已下载并解压、等待替换的更新。
+/// 已下载并校验、等待用户确认的更新。此时只有缓存目录中多了更新包。
+#[derive(Debug, Clone)]
+pub struct Available {
+    pub version: String,
+    /// 更新内容（Markdown），来自签名的版本信息。
+    pub notes: String,
+    kind: Kind,
+    payload: PathBuf,
+    package: manifest::Package,
+    cache_dir: PathBuf,
+}
+
+impl Available {
+    /// 用户确认更新后调用：重新校验更新包，解压到安装位置旁边，准备替换。
+    pub fn stage(&self) -> anyhow::Result<Ready> {
+        net::verify_file(&self.payload, &self.package).context("更新包校验失败")?;
+        Ok(Ready {
+            version: self.version.clone(),
+            kind: self.kind.clone(),
+            staged: install::stage(&self.payload, &self.kind)?,
+            cache_dir: self.cache_dir.clone(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(version: &str) -> Self {
+        Self {
+            version: version.into(),
+            notes: String::new(),
+            kind: Kind::LinuxPortable {
+                dir: PathBuf::new(),
+                arch: "x86_64",
+            },
+            payload: PathBuf::new(),
+            package: manifest::Package {
+                file: String::new(),
+                size: 0,
+                sha256: String::new(),
+            },
+            cache_dir: PathBuf::new(),
+        }
+    }
+}
+
+/// 已解压、等待替换的更新。
 pub struct Ready {
     pub version: String,
-    pub kind: Kind,
+    kind: Kind,
     staged: install::Staged,
     cache_dir: PathBuf,
 }
 
-/// 检查、下载并解压更新（阻塞，需在后台线程中调用）。
+/// 检查并下载更新（阻塞，需在后台线程中调用）。不会改动安装位置的文件。
 pub fn prepare(config: &Config) -> anyhow::Result<Outcome> {
     let kind = match install::detect(&config.install, install::is_writable) {
         Ok(kind) => kind,
@@ -139,12 +184,13 @@ pub fn prepare(config: &Config) -> anyhow::Result<Outcome> {
         pkg,
         &config.cache_dir.join("update"),
     )?;
-    let staged = install::stage(&payload, &kind)?;
-    log(&format!("已准备好 {}", manifest.version));
-    Ok(Outcome::Ready(Ready {
+    log(&format!("已下载 {}，等待用户确认", manifest.version));
+    Ok(Outcome::Available(Available {
         version: manifest.version,
+        notes: manifest.notes,
         kind,
-        staged,
+        payload,
+        package: pkg.clone(),
         cache_dir: config.cache_dir.clone(),
     }))
 }
@@ -274,6 +320,89 @@ mod tests {
         assert!(err.to_string().contains("立即退出"), "{err}");
         assert!(relaunch(&dir.join("missing"), None).is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn tar_gz(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder.append_data(&mut header, name, data).unwrap();
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// 检查和下载不改动安装位置；只有调用 `stage` 并安装（即用户点击"立即更新"）后才替换。
+    #[test]
+    fn nothing_is_replaced_until_confirmed() {
+        let root = std::env::temp_dir().join(format!("sub-adjust-confirm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("portable");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("sub-adjust");
+        std::fs::write(&exe, b"old").unwrap();
+
+        let key = manifest::tests::keypair();
+        let payload = tar_gz("sub-adjust", b"new");
+        let file = "sub-adjust_v9.9.9_update_linux-x86_64.tar.gz";
+        let json = serde_json::to_vec(&serde_json::json!({
+            "version": "9.9.9",
+            "notes": "## 更新内容\n- 中文说明",
+            "packages": { "linux-x86_64": {
+                "file": file,
+                "size": payload.len(),
+                "sha256": manifest::sha256_hex(&payload[..]).unwrap(),
+            } },
+        }))
+        .unwrap();
+        let (addr, _) = net::tests::serve(vec![
+            (
+                format!("/{}", manifest::SIGNATURE_FILE),
+                manifest::tests::sign(&key, &json),
+            ),
+            (format!("/{}", manifest::MANIFEST_FILE), json),
+            (format!("/{file}"), payload),
+        ]);
+        let config = Config {
+            sources: net::Sources::Custom(addr),
+            public_key: ring::signature::KeyPair::public_key(&key).as_ref().to_vec(),
+            cache_dir: root.join("cache"),
+            install: install::Env {
+                os: "linux",
+                arch: "x86_64",
+                exe: Some(exe.clone()),
+                appimage: None,
+            },
+        };
+
+        let Outcome::Available(available) = prepare(&config).unwrap() else {
+            panic!("应发现新版本");
+        };
+        assert_eq!(available.version, "9.9.9");
+        assert_eq!(available.notes, "## 更新内容\n- 中文说明");
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, ["sub-adjust"], "未确认时安装目录不应出现任何新文件");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+
+        // 再次检查同样不改动（下载过的更新包直接复用）
+        assert!(matches!(prepare(&config).unwrap(), Outcome::Available(_)));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+
+        // 缓存中的更新包被改动时拒绝安装
+        std::fs::write(&available.payload, b"tampered").unwrap();
+        assert!(available.stage().is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+
+        let Outcome::Available(available) = prepare(&config).unwrap() else {
+            panic!("应发现新版本");
+        };
+        assert_eq!(available.stage().unwrap().install().unwrap(), "9.9.9");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
