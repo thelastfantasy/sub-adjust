@@ -9,7 +9,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
 
@@ -150,27 +150,28 @@ pub(super) fn start(window: &mut Window, cx: &mut Context<MainView>) {
 
 /// 侧边栏版本号下方的提醒，没有时为 `None`。
 pub(super) fn badge(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
-    let badge = view.update.badge()?;
     let theme = cx.theme();
-    let (text, color, clickable) = match badge {
-        Badge::Available(version) => (format!("有新版本 {version}"), theme.primary, true),
+    let (text, color, clickable) = match view.update.badge()? {
+        Badge::Available(version) => (format!("有新版本 {version}"), theme.link, true),
         Badge::Installing => ("正在更新…".to_owned(), theme.muted_foreground, false),
         Badge::Failed => ("更新失败，点击查看".to_owned(), theme.danger, true),
     };
-    let dot = div().size(px(6.)).flex_none().rounded_full().bg(color);
+    let label = if clickable {
+        Button::new("update-badge")
+            .link()
+            .xsmall()
+            .text_color(color)
+            .label(text)
+            .on_click(cx.listener(|_, _, window, cx| open_dialog(cx.entity(), window, cx)))
+            .into_any_element()
+    } else {
+        div().text_xs().text_color(color).child(text).into_any_element()
+    };
     Some(
         h_flex()
-            .id("update-badge")
             .gap_1p5()
-            .text_xs()
-            .text_color(color)
-            .child(dot)
-            .child(text)
-            .when(clickable, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.underline())
-                    .on_click(cx.listener(|_, _, window, cx| open_dialog(cx.entity(), window, cx)))
-            })
+            .child(div().size(px(6.)).flex_none().rounded_full().bg(color))
+            .child(label)
             .into_any_element(),
     )
 }
@@ -184,16 +185,21 @@ fn notes_view(id: &'static str, notes: &str, max_h: f32, cx: &App) -> AnyElement
             .child("这一版没有附带更新说明。")
             .into_any_element();
     }
+    // 边框放在外层，滚动时不会跟着内容移出视野
     div()
-        .id(id)
-        .max_h(px(max_h))
-        .p_3()
         .rounded_md()
         .border_1()
         .border_color(cx.theme().border)
-        .text_sm()
-        .child(TextView::markdown((id, 0usize), SharedString::from(notes.to_owned())))
-        .overflow_y_scrollbar()
+        .overflow_hidden()
+        .child(
+            div()
+                .id(id)
+                .max_h(px(max_h))
+                .p_3()
+                .text_sm()
+                .child(TextView::markdown((id, 0usize), SharedString::from(notes.to_owned())))
+                .overflow_y_scrollbar(),
+        )
         .into_any_element()
 }
 
@@ -336,7 +342,15 @@ fn show_notes(notes: String, window: &mut Window, cx: &mut App) {
         dialog
             .title(format!("{} 更新内容", update::CURRENT_VERSION))
             .w(px(560.))
-            .child(notes_view("updated-notes", &notes, 420., cx))
+            .child(notes_view("updated-notes", &notes, 320., cx))
+            .footer(
+                DialogFooter::new().child(
+                    Button::new("close-notes")
+                        .primary()
+                        .label("关闭")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+            )
     });
 }
 
