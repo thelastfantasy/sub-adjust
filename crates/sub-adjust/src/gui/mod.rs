@@ -9,6 +9,7 @@ mod convert;
 mod fonts;
 mod fps;
 mod graphics;
+mod history;
 mod selection;
 mod state;
 mod updater;
@@ -168,6 +169,8 @@ struct MainView {
     convert: Entity<convert::ConvertPage>,
     fps: Entity<fps::FpsPage>,
     update: updater::Status,
+    /// "检查更新"（更新历史对话框中）的进行状态与结果。
+    check: updater::Check,
     /// Linux 上系统缺少中文字体时的提示（见 [`fonts`]）。
     font_prompt: Option<AnyView>,
 }
@@ -185,6 +188,7 @@ impl MainView {
             convert: cx.new(|cx| convert::ConvertPage::new(convert_dir, window, cx)),
             fps: cx.new(|cx| fps::FpsPage::new(window, cx)),
             update: updater::Status::default(),
+            check: updater::Check::default(),
             #[cfg(target_os = "linux")]
             font_prompt: fonts::FontPrompt::new_if_needed(cx).map(Into::into),
             #[cfg(not(target_os = "linux"))]
@@ -280,7 +284,7 @@ impl MainView {
                         .w_full()
                         .gap_2()
                         .children(self.font_prompt.clone())
-                        .child(version_footer::footer(updater::notice(self, cx), cx)),
+                        .child(version_footer::footer(updater::notice(self, cx), cx.entity(), cx)),
                 ),
             )
     }
