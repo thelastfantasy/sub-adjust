@@ -5,6 +5,8 @@
 mod adjust;
 mod controls;
 mod convert;
+#[cfg(target_os = "linux")]
+mod fonts;
 mod fps;
 mod graphics;
 mod selection;
@@ -33,7 +35,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, Decorations, Div, Entity, ExternalPaths, PathPromptOptions,
+    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Decorations, Div, Entity, ExternalPaths, PathPromptOptions,
     SharedString, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
 use subtitle_core::Format;
@@ -84,7 +86,12 @@ impl gpui_kit::AssetSource for AppAssets {
 pub fn run() {
     let saved_env = graphics::apply_env();
     gpui_kit::application().with_assets(AppAssets).run(move |cx| {
+        // 内置字体要在 init 之前注册：init 解析等宽字体时，系统没有任何字体会 panic
+        #[cfg(target_os = "linux")]
+        let system_fonts = fonts::install_fallback(cx);
         gpui_kit::init(cx);
+        #[cfg(target_os = "linux")]
+        fonts::apply_theme_fallback(&system_fonts, cx);
         // 内容可滚动时始终显示（细）滚动条，而不是只在滚动时短暂出现
         Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
         // 自动更新重启后，新窗口出现在原来的位置、保持原来的大小
@@ -161,6 +168,8 @@ struct MainView {
     convert: Entity<convert::ConvertPage>,
     fps: Entity<fps::FpsPage>,
     update: updater::Status,
+    /// Linux 上系统缺少中文字体时的提示（见 [`fonts`]）。
+    font_prompt: Option<AnyView>,
 }
 
 impl MainView {
@@ -176,6 +185,10 @@ impl MainView {
             convert: cx.new(|cx| convert::ConvertPage::new(convert_dir, window, cx)),
             fps: cx.new(|cx| fps::FpsPage::new(window, cx)),
             update: updater::Status::default(),
+            #[cfg(target_os = "linux")]
+            font_prompt: fonts::FontPrompt::new_if_needed(cx).map(Into::into),
+            #[cfg(not(target_os = "linux"))]
+            font_prompt: None,
         };
         if let Some(s) = restored {
             view.page = Page::ALL.get(s.page).copied().unwrap_or(Page::Adjust);
@@ -261,7 +274,15 @@ impl MainView {
                 ),
             )
             .child(SidebarGroup::new("功能").child(SidebarMenu::new().children(items)))
-            .footer(SidebarFooter::new().child(version_footer::footer(updater::notice(self, cx), cx)))
+            .footer(
+                SidebarFooter::new().child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .children(self.font_prompt.clone())
+                        .child(version_footer::footer(updater::notice(self, cx), cx)),
+                ),
+            )
     }
 }
 

@@ -115,7 +115,24 @@ jobs:
             echo "Release $VERSION" > notes.md
           fi
         shell: bash
-      # 自动更新：汇总各平台更新包，生成并签名 latest.json（私钥在 Secrets 的 UPDATE_SIGNING_KEY 中）。
+      # Linux 上系统缺少中文字体时程序按需下载的字体（固定版本，校验 SHA-256）。
+      # 优先取 updates 分支里已有的同一文件，不重复下载；它不上传到 Release，只放在 updates 分支。
+      - name: Prepare CJK font
+        env:
+          FONT_FILE: NotoSansCJKsc-Regular.otf
+          FONT_URL: https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf
+          FONT_SHA256: 2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b
+        run: |
+          mkdir -p fonts
+          if git fetch -q --depth 1 origin updates 2>/dev/null; then
+            git show "FETCH_HEAD:fonts/$FONT_FILE" > "fonts/$FONT_FILE" 2>/dev/null || true
+          fi
+          if ! echo "$FONT_SHA256  fonts/$FONT_FILE" | sha256sum -c --quiet 2>/dev/null; then
+            curl -fsSL -o "fonts/$FONT_FILE" "$FONT_URL"
+            echo "$FONT_SHA256  fonts/$FONT_FILE" | sha256sum -c
+          fi
+        shell: bash
+      # 自动更新：汇总各平台更新包，生成并签名 latest.json（字体也写进去；私钥在 Secrets 的 UPDATE_SIGNING_KEY 中）。
       # 发布说明作为更新内容一并签名（PR 描述中 `<!-- 更新说明结束 -->` 之后的部分不放进程序）。
       # 未配置私钥时跳过，本次发布不提供自动更新，其他产物照常发布。
       - name: Sign update manifest
@@ -128,7 +145,7 @@ jobs:
             echo "::warning::未配置 UPDATE_SIGNING_KEY，本次发布不提供自动更新"
             exit 0
           fi
-          cargo run --release --locked -p release-tool -- manifest "$VERSION" dist notes.md
+          cargo run --release --locked -p release-tool -- manifest "$VERSION" dist notes.md fonts
           echo "signed=true" >> "$GITHUB_OUTPUT"
         shell: bash
       - name: Create GitHub release
@@ -140,21 +157,25 @@ jobs:
           body_path: notes.md
           files: dist/*
 
-      # 把更新文件推到 updates 分支（只保留最新一版），供 jsDelivr 分发给国内用户，然后刷新 jsDelivr 缓存
+      # 把更新文件和字体推到 updates 分支（只保留最新一版），供 jsDelivr 分发给国内用户，然后刷新 jsDelivr 缓存
       - name: Publish update files for jsDelivr
         if: steps.manifest.outputs.signed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.validate_and_tag.outputs.version }}
         run: |
-          mkdir updates
+          mkdir -p updates/fonts
           cp dist/latest.json dist/latest.json.sig dist/sub-adjust_*_update_*.tar.gz updates/
+          cp fonts/* updates/fonts/
           cd updates
           git init -q -b updates
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # 先取回现有的 updates 分支：推送时 git 据此知道服务器已有未变的字体文件，不会重复上传
+          git fetch -q --depth 1 "$remote" updates || true
           git add .
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "更新文件 $VERSION"
-          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" updates
+          git push -f "$remote" updates
           for f in latest.json latest.json.sig; do
             curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@updates/$f" || echo "::warning::刷新 jsDelivr 缓存失败：$f"
           done

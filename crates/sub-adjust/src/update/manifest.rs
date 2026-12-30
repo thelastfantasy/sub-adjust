@@ -28,6 +28,10 @@ pub struct Manifest {
     pub notes: String,
     /// 平台标识（见 [`crate::update::install::Kind::package_key`]）→ 更新包。
     pub packages: BTreeMap<String, Package>,
+    /// 字体名 → 字体文件（`file` 为 updates 分支中的路径，如 `fonts/NotoSansCJKsc-Regular.otf`），
+    /// 系统缺少中文字体时按需下载，见 [`crate::update::font`]。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fonts: BTreeMap<String, Package>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +114,7 @@ pub(crate) mod tests {
             version: "9.9.9".into(),
             notes: "## 新功能\n- 一键更新".into(),
             packages,
+            fonts: BTreeMap::new(),
         })
         .unwrap()
     }

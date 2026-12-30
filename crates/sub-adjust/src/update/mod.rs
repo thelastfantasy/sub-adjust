@@ -8,6 +8,7 @@
 //!
 //! 设置环境变量 `SUB_ADJUST_NO_UPDATE=1` 可关闭自动更新。
 
+pub mod font;
 pub mod install;
 pub mod manifest;
 mod net;

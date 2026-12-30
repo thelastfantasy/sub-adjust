@@ -65,6 +65,25 @@ impl Sources {
     }
 }
 
+impl Sources {
+    /// updates 分支中文件（字体）的各个地址。字体不随每个版本上传到 Release，只在 updates 分支里。
+    fn branch_file_urls(&self, file: &str) -> Vec<String> {
+        match self {
+            Sources::Custom(base) => vec![format!("{}/{file}", base.trim_end_matches('/'))],
+            Sources::Official => {
+                let raw = format!("https://raw.githubusercontent.com/{REPO}/updates/{file}");
+                let mut urls: Vec<String> = JSDELIVR_HOSTS
+                    .iter()
+                    .map(|h| format!("https://{h}/gh/{REPO}@updates/{file}"))
+                    .collect();
+                urls.push(raw.clone());
+                urls.extend(GITHUB_PROXIES.iter().map(|p| format!("{p}{raw}")));
+                urls
+            }
+        }
+    }
+}
+
 fn client() -> anyhow::Result<Client> {
     Ok(Client::builder()
         .user_agent(concat!("sub-adjust/", env!("CARGO_PKG_VERSION")))
@@ -108,6 +127,15 @@ pub fn fetch_manifest(sources: &Sources, public_key: &[u8]) -> anyhow::Result<Ma
 
 /// 下载更新包到 `cache_dir`，校验大小与 SHA-256。已下载完整的文件直接复用，未完成的断点续传。
 pub fn download(sources: &Sources, version: &str, pkg: &Package, cache_dir: &Path) -> anyhow::Result<PathBuf> {
+    download_from(sources.package_urls(version, &pkg.file), pkg, cache_dir)
+}
+
+/// 从 updates 分支下载文件（字体），校验方式与更新包相同。
+pub fn download_branch_file(sources: &Sources, pkg: &Package, cache_dir: &Path) -> anyhow::Result<PathBuf> {
+    download_from(sources.branch_file_urls(&pkg.file), pkg, cache_dir)
+}
+
+fn download_from(urls: Vec<String>, pkg: &Package, cache_dir: &Path) -> anyhow::Result<PathBuf> {
     fs::create_dir_all(cache_dir)?;
     let file_name = Path::new(&pkg.file)
         .file_name()
@@ -121,11 +149,11 @@ pub fn download(sources: &Sources, version: &str, pkg: &Package, cache_dir: &Pat
     let part = cache_dir.join(format!("{file_name}.part"));
     let client = client()?;
     let mut errors = Vec::new();
-    for url in sources.package_urls(version, &pkg.file) {
+    for url in urls {
         match fetch_to(&client, &url, &part, pkg.size).and_then(|()| verify_file(&part, pkg)) {
             Ok(()) => {
                 fs::rename(&part, &done)?;
-                log(&format!("更新包来自 {url}"));
+                log(&format!("{file_name} 来自 {url}"));
                 return Ok(done);
             }
             Err(e) => {
