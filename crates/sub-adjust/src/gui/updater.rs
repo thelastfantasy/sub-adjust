@@ -182,6 +182,21 @@ pub(super) fn start(window: &mut Window, cx: &mut Context<MainView>) {
 /// 侧边栏底部的提示卡片，没有可提示的状态时为 `None`。
 pub(super) fn notice(view: &MainView, cx: &mut Context<MainView>) -> Option<Notice> {
     let entity = cx.entity();
+    // 不能一键更新（deb 等）：只引导用户自己更新，点开可看更新内容，可以"稍后"
+    if let Status::Manual {
+        update,
+        dismissed: false,
+    } = &view.update
+    {
+        let update = update.clone();
+        return Some(
+            Notice::new(Tone::Accent, format!("有新版本 {}", update.version))
+                .detail("请用包管理器更新，或重新下载")
+                .action("前往下载", move |window, cx| {
+                    open_manual_dialog(entity.clone(), update.clone(), window, cx)
+                }),
+        );
+    }
     let open = move |window: &mut Window, cx: &mut App| open_dialog(entity.clone(), window, cx);
     Some(match view.update.badge()? {
         Badge::Available(version) => Notice::new(Tone::Accent, format!("有新版本 {version}"))
@@ -223,9 +238,6 @@ fn notes_view(id: &'static str, notes: &str, max_h: f32, cx: &App) -> AnyElement
 
 /// 新版本详情：更新内容 + "稍后" / "立即更新"。内容随状态实时刷新（例如处理完字幕后按钮变为可用）。
 fn open_dialog(view: Entity<MainView>, window: &mut Window, cx: &mut App) {
-    if let Status::Manual { update, .. } = &view.read(cx).update {
-        return open_manual_dialog(view.clone(), update.clone(), window, cx);
-    }
     window.open_dialog(cx, move |dialog, _, cx| {
         let main = view.read(cx);
         let busy = main.busy(cx);
