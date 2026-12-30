@@ -1,5 +1,7 @@
-# 执行一次时间轴调整，截取完成通知
-click label:提前
+# 执行一次时间轴调整（提前 10.5 秒），截取完成通知
+click role:textinput nth=0
+key secondary-a
+type -10.5
 click label:开始处理
 wait 800
 shot 4-adjust-done

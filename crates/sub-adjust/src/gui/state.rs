@@ -34,7 +34,11 @@ pub struct WindowState {
 pub struct AdjustState {
     pub dir: PathBuf,
     pub selection: SelectionState,
+    /// 带符号的偏移量：正数延后，负数提前。
     pub offset: String,
+    /// 旧版本（2.4.0 及以前）的方向选项：`true` 表示提前，此时 `offset` 是正数。
+    /// 现在总是写 `false`，读取时仍按它换算，兼容从旧版本更新后的恢复。
+    #[serde(default)]
     pub advance: bool,
     pub layers: String,
     pub styles: String,

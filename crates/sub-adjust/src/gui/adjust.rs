@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 
-use super::controls::{Checkbox, Radio, RadioGroup};
+use super::controls::Checkbox;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, KeyDownEvent, Window, div, px};
+use gpui_kit::{App, Context, Entity, FontWeight, KeyDownEvent, Window, div, px, relative};
 use subtitle_core::Shift;
 use subtitle_core::filter::Layers;
 
@@ -23,14 +24,21 @@ const SLIDER_RANGE: f64 = 30.;
 const SLIDER_STEP: f64 = 0.1;
 /// Shift + 方向键的微调步进（秒）。
 const FINE_STEP: f64 = 0.01;
+/// 输入框两侧的微调按钮：元素 id、文字、悬停提示、调整量（秒）。
+const NUDGES: [(&str, &str, &str, f64); 4] = [
+    ("offset-minus-1", "−1", "往提前方向调 1 秒", -1.),
+    ("offset-minus-0.1", "−0.1", "往提前方向调 0.1 秒", -0.1),
+    ("offset-plus-0.1", "+0.1", "往延后方向调 0.1 秒", 0.1),
+    ("offset-plus-1", "+1", "往延后方向调 1 秒", 1.),
+];
 
 pub struct AdjustPage {
     dir: PathBuf,
     files: FileSelection,
+    /// 带符号的偏移量（秒）：正数延后，负数提前。
     offset: Entity<InputState>,
-    /// 与偏移量输入框、方向联动的滑块：左负（提前）右正（延后）。
+    /// 与偏移量输入框联动的滑块：0 在中间，左负（提前）右正（延后）。
     slider: Entity<SliderState>,
-    advance: bool,
     layers: Entity<InputState>,
     styles: Entity<InputState>,
     skip_comments: bool,
@@ -57,7 +65,7 @@ impl AdjustPage {
         .detach();
         cx.subscribe_in(&slider, window, |this, _, event: &SliderEvent, window, cx| {
             if let SliderEvent::Change(value) = event {
-                this.set_signed_offset(value.end() as f64, window, cx);
+                this.write_offset(value.end() as f64, window, cx);
             }
         })
         .detach();
@@ -68,7 +76,6 @@ impl AdjustPage {
             dir,
             offset,
             slider,
-            advance: false,
             layers: cx.new(|cx| InputState::new(window, cx).placeholder("全部图层；或 0,1,2")),
             styles: cx.new(|cx| InputState::new(window, cx).placeholder("全部样式；或 Default,Sign")),
             skip_comments: false,
@@ -85,7 +92,7 @@ impl AdjustPage {
             dir: self.dir.clone(),
             selection: self.files.state(),
             offset: self.offset.read(cx).value().to_string(),
-            advance: self.advance,
+            advance: false,
             layers: self.layers.read(cx).value().to_string(),
             styles: self.styles.read(cx).value().to_string(),
             skip_comments: self.skip_comments,
@@ -95,9 +102,8 @@ impl AdjustPage {
     /// 恢复自动更新重启前的状态（目录已在创建时设置）。
     pub fn restore(&mut self, state: &AdjustState, window: &mut Window, cx: &mut Context<Self>) {
         self.files.restore(&state.selection);
-        self.advance = state.advance;
         self.skip_comments = state.skip_comments;
-        super::set_input(&self.offset, &state.offset, window, cx);
+        super::set_input(&self.offset, &legacy_offset(&state.offset, state.advance), window, cx);
         super::set_input(&self.layers, &state.layers, window, cx);
         super::set_input(&self.styles, &state.styles, window, cx);
         self.sync_slider(window, cx);
@@ -115,38 +121,31 @@ impl AdjustPage {
         self.refresh(cx);
     }
 
-    fn offset_secs(&self, cx: &Context<Self>) -> Option<f64> {
-        self.offset
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
+    /// 输入框中的偏移量（秒）：正数延后，负数提前。
+    fn offset_secs(&self, cx: &App) -> Option<f64> {
+        parse_offset(&self.offset.read(cx).value())
     }
 
-    /// 实际平移量（秒）：正数延后，负数提前。输入框里填负数时方向随之反转。
-    fn signed_offset(&self, cx: &Context<Self>) -> Option<f64> {
-        self.offset_secs(cx).map(|v| if self.advance { -v } else { v })
-    }
-
-    /// 按输入框和方向摆放滑块；超出滑块范围时停在端点，不改动输入的值。
+    /// 按输入框摆放滑块；超出滑块范围时停在端点，不改动输入的值。
     fn sync_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(secs) = self.signed_offset(cx) else {
+        let Some(secs) = self.offset_secs(cx) else {
             return;
         };
         let value = secs.clamp(-SLIDER_RANGE, SLIDER_RANGE) as f32;
         self.slider.update(cx, |state, cx| state.set_value(value, window, cx));
     }
 
-    /// 滑块拖到 `secs`：输入框写入大小，方向取正负号（停在 0 时保留原方向）。
-    fn set_signed_offset(&mut self, secs: f64, window: &mut Window, cx: &mut Context<Self>) {
-        let secs = round_centis(secs);
-        if secs != 0. {
-            self.advance = secs < 0.;
-        }
-        super::set_input(&self.offset, &secs.abs().to_string(), window, cx);
+    /// 把 `secs` 写入输入框（保留到 0.01 秒）。
+    fn write_offset(&mut self, secs: f64, window: &mut Window, cx: &mut Context<Self>) {
+        super::set_input(&self.offset, &format_offset(secs), window, cx);
         cx.notify();
+    }
+
+    /// 微调按钮：在输入框当前值上加减（输入无效时从 0 开始），滑块跟着移动。
+    fn nudge(&mut self, delta: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let secs = round_centis(self.offset_secs(cx).unwrap_or(0.) + delta);
+        self.write_offset(secs, window, cx);
+        self.sync_slider(window, cx);
     }
 
     /// 滑块获得焦点时按 Shift + 方向键，以 0.01 秒微调（不带 Shift 的方向键由滑块自己按 0.1 秒步进）。
@@ -164,24 +163,19 @@ impl AdjustPage {
         let value = round_centis((current + delta).clamp(-SLIDER_RANGE, SLIDER_RANGE));
         self.slider
             .update(cx, |state, cx| state.set_value(value as f32, window, cx));
-        self.set_signed_offset(value, window, cx);
+        self.write_offset(value, window, cx);
         cx.stop_propagation();
-    }
-
-    fn set_advance(&mut self, advance: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.advance = advance;
-        self.sync_slider(window, cx);
-        cx.notify();
     }
 
     fn summary(&self, cx: &Context<Self>) -> String {
         let selected = self.files.selected_count();
-        match self.signed_offset(cx) {
+        match self.offset_secs(cx) {
             _ if self.files.is_empty() => "当前目录中没有字幕文件".into(),
             _ if selected == 0 => "请至少勾选一个文件".into(),
+            Some(secs) if round_centis(secs) == 0. => "偏移量为 0，处理后时间不变".into(),
             Some(secs) => format!(
                 "将 {selected} 个文件{} {} 秒，并覆盖原文件{}",
-                if secs < 0. { "提前" } else { "延后" },
+                direction(secs),
                 secs.abs(),
                 super::excluded_note(self.files.len() - selected)
             ),
@@ -193,7 +187,7 @@ impl AdjustPage {
         if super::restarting(window, cx) {
             return;
         }
-        let Some(offset) = self.signed_offset(cx) else {
+        let Some(offset) = self.offset_secs(cx) else {
             return notify_error("时间偏移量必须是数字（整数或小数）", window, cx);
         };
         let Ok(layers) = Layers::parse(&self.layers.read(cx).value()) else {
@@ -237,11 +231,11 @@ impl AdjustPage {
 static OFFSET_HELP: Help = Help {
     title: "偏移量怎么调？",
     blocks: &[
-        Block::Text(
-            "可以在输入框里填写秒数，也可以**拖动滑块**：滑块**左边是提前、右边是延后**，拖过中间的 0 时「方向」会跟着切换。",
-        ),
-        Block::Example("支持小数，例如", "1.25"),
-        Block::Text("点一下滑块后，可以用键盘微调："),
+        Block::Text("在输入框里填写秒数：**正数延后、负数提前**，输入框右边会显示当前的方向。"),
+        Block::Example("例如提前 2.5 秒：", "-2.5"),
+        Block::Text("也可以**拖动滑块**：从中间的 0 **往左拉是提前、往右拉是延后**，深色条的长短就是偏移的多少。"),
+        Block::Bullet("**−1 / −0.1 / +0.1 / +1** 按钮每次调 1 秒或 0.1 秒，减是往提前方向，加是往延后方向。"),
+        Block::Text("点一下滑块后，还可以用键盘微调："),
         Block::Keys(&[
             ("← →", "每次 0.1 秒"),
             ("Shift + ← →", "每次 0.01 秒"),
@@ -289,25 +283,124 @@ fn round_centis(secs: f64) -> f64 {
     (secs * 100.).round() / 100.
 }
 
+/// 解析输入框中的偏移量，全角或 Unicode 的正负号也接受。
+fn parse_offset(text: &str) -> Option<f64> {
+    text.trim()
+        .replace(['−', '－'], "-")
+        .replace('＋', "+")
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+/// 写入输入框的文字：保留到 0.01 秒，不出现 -0。
+fn format_offset(secs: f64) -> String {
+    let secs = round_centis(secs);
+    if secs == 0. { "0".into() } else { secs.to_string() }
+}
+
+fn direction(secs: f64) -> &'static str {
+    match round_centis(secs) {
+        s if s > 0. => "延后",
+        s if s < 0. => "提前",
+        _ => "不偏移",
+    }
+}
+
+/// 旧版本保存的状态里偏移量是正数、方向单独存放；换算成带符号的偏移量。
+fn legacy_offset(offset: &str, advance: bool) -> String {
+    match parse_offset(offset) {
+        Some(secs) if advance => format_offset(-secs),
+        _ => offset.to_owned(),
+    }
+}
+
 impl AdjustPage {
-    /// 偏移量滑块与两端的刻度说明。
+    /// 输入框与两侧的微调按钮，右边显示当前方向。
+    fn offset_input(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let secs = self.offset_secs(cx);
+        let nudge = |(id, label, tooltip, delta): (&'static str, &'static str, &'static str, f64)| {
+            Button::new(id)
+                .outline()
+                .label(label)
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |this, _, window, cx| this.nudge(delta, window, cx)))
+        };
+        h_flex()
+            .gap_2()
+            .child(nudge(NUDGES[0]))
+            .child(nudge(NUDGES[1]))
+            .child(
+                div()
+                    .w(px(112.))
+                    .flex_none()
+                    .child(Input::new(&self.offset).suffix(div().text_sm().child("秒"))),
+            )
+            .child(nudge(NUDGES[2]))
+            .child(nudge(NUDGES[3]))
+            .when_some(secs, |row, secs| {
+                row.child(
+                    div()
+                        .pl_1()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(round_centis(secs) == 0., |d| d.text_color(cx.theme().muted_foreground))
+                        .child(direction(secs)),
+                )
+            })
+    }
+
+    /// 偏移量滑块：0 在中间，深色条从 0 延伸到滑块位置；下方是刻度说明。
+    /// 组件自带的填充条总是从最左端开始，这里把它设为透明，自己画轨道和填充。
     fn offset_slider(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let bar = theme.tokens.slider_bar;
+        let value = self.slider.read(cx).value().end();
+        let fraction = |v: f32| (v / SLIDER_RANGE as f32 + 1.) / 2.;
+        let (from, to) = if value < 0. {
+            (fraction(value), 0.5)
+        } else {
+            (0.5, fraction(value))
+        };
+        // 与组件的轨道（高 24px、中间 6px 的条）对齐
+        let track = || div().absolute().top(px(9.)).h_1p5().rounded_full();
         v_flex()
             .id("offset-slider")
-            .flex_1()
-            .min_w_0()
-            .pt_2()
+            .w_full()
+            .gap_0p5()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.fine_tune(event, window, cx)))
-            .child(Slider::new(&self.slider).accessibility_label("偏移量滑块"))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(track().left_0().right_0().bg(bar.opacity(0.2)))
+                    .child(track().left(relative(from)).right(relative(1. - to)).bg(bar))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative(0.5))
+                            .ml(px(-1.))
+                            .top(px(5.))
+                            .w(px(2.))
+                            .h(px(14.))
+                            .rounded_full()
+                            .bg(theme.muted_foreground),
+                    )
+                    .child(
+                        Slider::new(&self.slider)
+                            .bg(theme.transparent)
+                            .text_color(bar)
+                            .accessibility_label("偏移量滑块"),
+                    ),
+            )
             .child(
                 h_flex()
                     .justify_between()
                     .text_xs()
-                    .text_color(muted)
-                    .child(format!("提前 {SLIDER_RANGE} 秒"))
+                    .text_color(theme.muted_foreground)
+                    .child(format!("← 提前 {SLIDER_RANGE} 秒"))
                     .child("0")
-                    .child(format!("延后 {SLIDER_RANGE} 秒")),
+                    .child(format!("延后 {SLIDER_RANGE} 秒 →")),
             )
     }
 }
@@ -333,31 +426,14 @@ impl Render for AdjustPage {
             ))
             .child(
                 section("偏移").child(
-                    v_flex()
-                        .gap_3()
-                        .child(field_help(
-                            "偏移量",
-                            &OFFSET_HELP,
-                            h_flex()
-                                .gap_4()
-                                .child(
-                                    div()
-                                        .w(px(128.))
-                                        .flex_none()
-                                        .child(Input::new(&self.offset).suffix(div().text_sm().child("秒"))),
-                                )
-                                .child(self.offset_slider(cx)),
-                        ))
-                        .child(field(
-                            "方向",
-                            RadioGroup::horizontal("direction")
-                                .child(Radio::new("delay").label("延后"))
-                                .child(Radio::new("advance").label("提前"))
-                                .selected_index(Some(self.advance as usize))
-                                .on_change(
-                                    cx.listener(|this, ix: &usize, window, cx| this.set_advance(*ix == 1, window, cx)),
-                                ),
-                        )),
+                    v_flex().gap_3().child(field_help(
+                        "偏移量",
+                        &OFFSET_HELP,
+                        v_flex()
+                            .gap_3()
+                            .child(self.offset_input(cx))
+                            .child(self.offset_slider(cx)),
+                    )),
                 ),
             )
             .child(
@@ -411,7 +487,7 @@ impl Render for AdjustPage {
 
 #[cfg(test)]
 mod tests {
-    use super::round_centis;
+    use super::{direction, format_offset, legacy_offset, parse_offset, round_centis};
 
     #[test]
     fn rounds_slider_values_to_centiseconds() {
@@ -419,5 +495,35 @@ mod tests {
         assert_eq!(round_centis(-18.299999), -18.3);
         assert_eq!(round_centis(10.3 - 0.01 * 3.), 10.27);
         assert_eq!(round_centis(-0.001).abs().to_string(), "0");
+    }
+
+    #[test]
+    fn offset_is_signed() {
+        assert_eq!(parse_offset(" 10.5 "), Some(10.5));
+        assert_eq!(parse_offset("-2.5"), Some(-2.5));
+        assert_eq!(parse_offset("−2.5"), Some(-2.5));
+        assert_eq!(parse_offset("＋1"), Some(1.));
+        assert_eq!(parse_offset("abc"), None);
+        assert_eq!(parse_offset("inf"), None);
+        assert_eq!(direction(10.5), "延后");
+        assert_eq!(direction(-0.01), "提前");
+        assert_eq!(direction(0.001), "不偏移");
+    }
+
+    #[test]
+    fn formats_offsets_for_the_input() {
+        assert_eq!(format_offset(10.1_f32 as f64), "10.1");
+        assert_eq!(format_offset(-18.3), "-18.3");
+        assert_eq!(format_offset(-0.001), "0");
+        assert_eq!(format_offset(10.5 - 1. - 0.1), "9.4");
+    }
+
+    #[test]
+    fn restores_direction_saved_by_older_versions() {
+        assert_eq!(legacy_offset("10.5", false), "10.5");
+        assert_eq!(legacy_offset("10.5", true), "-10.5");
+        // 旧版本里填负数并选「提前」，实际是延后
+        assert_eq!(legacy_offset("-3", true), "3");
+        assert_eq!(legacy_offset("abc", true), "abc");
     }
 }
