@@ -9,6 +9,7 @@ mod convert;
 mod fonts;
 mod fps;
 mod graphics;
+mod history;
 mod selection;
 mod state;
 mod updater;

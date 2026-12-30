@@ -4,7 +4,7 @@
 # 需要 Xvfb、xdotool、ImageMagick。在开发容器中运行：dev/run.sh dev/screenshot.sh
 # （CI 的 Linux 预览也用这个脚本）
 #
-# 也可以传入自定义操作序列文件（每行一条 driver 命令，`shot <名字>` 表示截图）：
+# 也可以传入自定义操作序列文件（每行一条 driver 命令，`shot <名字>` 表示截图，`sleep <秒>` 表示等待）：
 #   dev/run.sh dev/screenshot.sh dev/shots/adjust-run.txt
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,6 +47,10 @@ sleep 1.5
 
 run() {
     case "$1" in
+        # sleep <秒>：在脚本里等待（driver 的 wait 期间程序的计时器不走，等通知、后台检查更新时用这个）
+        sleep\ *)
+            sleep "${1#sleep }"
+            ;;
         shot\ *)
             name=${1#shot }
             import -window root "$out/$name.png"

@@ -14,7 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
 
 use super::version_footer::{Notice, Tone};
-use super::{MainView, RESTARTING, blocking, state};
+use super::{MainView, RESTARTING, blocking, history, state};
 use crate::update::{self, Available, Manual, Outcome};
 
 /// 更新的状态。
@@ -400,19 +400,23 @@ fn install(view: &mut MainView, window: &mut Window, cx: &mut Context<MainView>)
     .detach();
 }
 
-/// 更新后的新窗口：提示"已更新到 x.y.z"，点击查看更新内容；几秒后自动消失。
+/// 更新后的新窗口：提示"已更新到 x.y.z"，点击打开更新历史并定位到这一版；几秒后自动消失。
+/// 更新历史里没有这一版时（不应出现），改为显示更新包附带的更新内容。
 pub(super) fn notify_updated(notes: String, window: &mut Window, cx: &mut Context<MainView>) {
     cx.spawn_in(window, async move |_, cx| {
         cx.background_executor().timer(Duration::from_millis(500)).await;
         let _ = cx.update(|window, cx| {
             let title = format!("已更新到 {}", update::CURRENT_VERSION);
-            let mut note = Notification::success(if notes.trim().is_empty() {
-                "程序已更新并恢复了之前的界面".to_owned()
-            } else {
+            let in_history = history::has_current_version();
+            let mut note = Notification::success(if in_history || !notes.trim().is_empty() {
                 "点击查看这一版的更新内容".to_owned()
+            } else {
+                "程序已更新并恢复了之前的界面".to_owned()
             })
             .title(title);
-            if !notes.trim().is_empty() {
+            if in_history {
+                note = note.on_click(|_, window, cx| history::open(window, cx));
+            } else if !notes.trim().is_empty() {
                 note = note.on_click(move |_, window, cx| show_notes(notes.clone(), window, cx));
             }
             window.push_notification(note, cx);

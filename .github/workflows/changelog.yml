@@ -1,0 +1,67 @@
+name: Changelog
+
+# 发布 PR（vX.Y.Z 分支 → main）必须在 CHANGELOG.md 顶部带上这个版本的条目，内容与 PR 描述中
+# `<!-- 更新说明结束 -->` 之前的部分一致（用 dev/changelog-from-pr.sh 生成）。
+# main 禁止直接推送，所以条目随发布 PR 一起合并，而不是在发布时由流程补写。
+# 修改 PR 描述（edited）也会重新检查；其他分支的 PR 直接通过。
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changelog-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine version
+        id: version
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          version=$(echo "$HEAD_REF" | grep -oE '^v[0-9]+\.[0-9]+\.[0-9]+' || true)
+          if echo "$HEAD_REF" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9._-]+)?$'; then
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "发布 PR：$version"
+          else
+            echo "分支 '$HEAD_REF' 不是发布分支，不检查。"
+          fi
+        shell: bash
+      - uses: actions/checkout@v7
+        if: steps.version.outputs.version != ''
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.version.outputs.version != ''
+      - uses: Swatinem/rust-cache@v2
+        if: steps.version.outputs.version != ''
+        with:
+          key: release-tool
+      - name: Check Cargo.toml version
+        if: steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cargo_version=$(grep -m1 -E '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "v$cargo_version" != "$VERSION" ]; then
+            echo "::error file=Cargo.toml::Cargo.toml 中的版本是 $cargo_version，与发布分支 $VERSION 不一致"
+            exit 1
+          fi
+        shell: bash
+      - name: Check CHANGELOG.md
+        if: steps.version.outputs.version != ''
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/notes.md"
+          if ! cargo run -q --locked -p release-tool -- changelog-check "$VERSION" "$RUNNER_TEMP/notes.md" CHANGELOG.md; then
+            echo "::error file=CHANGELOG.md::CHANGELOG.md 缺少 $VERSION 的条目或与 PR 描述不一致，请运行 dev/changelog-from-pr.sh ${{ github.event.pull_request.number }} 后提交"
+            exit 1
+          fi
+        shell: bash

@@ -1,4 +1,4 @@
-//! 侧边栏底部的"版本与更新"区域：可选的提示卡片、命令行帮助 / 反馈问题、当前版本号。
+//! 侧边栏底部的"版本与更新"区域：可选的提示卡片、命令行帮助 / 反馈问题、当前版本号（点击查看更新历史）。
 //!
 //! 提示卡片由 [`Notice`] 描述，与更新方式无关：一键更新见 [`super::updater::notice`]；
 //! 其他来源（例如包管理器安装的版本只提示、不安装）构造自己的 `Notice` 传给 [`footer`] 即可。
@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, 
 use gpui_kit::prelude::*;
 use gpui_kit::{App, SharedString, Window, div, px};
 
-use super::{ISSUES_URL, show_cli_help};
+use super::{ISSUES_URL, history, show_cli_help};
 
 /// 提示的语气，决定圆点与边框的颜色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +120,7 @@ impl Notice {
     }
 }
 
-/// 侧边栏底部：提示卡片（有时）、命令行帮助、反馈问题、版本号。
+/// 侧边栏底部：提示卡片（有时）、命令行帮助、反馈问题、版本号（点击打开更新历史）。
 pub(super) fn footer(notice: Option<Notice>, cx: &App) -> impl IntoElement {
     v_flex()
         .w_full()
@@ -147,10 +147,14 @@ pub(super) fn footer(notice: Option<Notice>, cx: &App) -> impl IntoElement {
                 ),
         )
         .child(
-            div()
-                .px_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(concat!("sub-adjust v", env!("CARGO_PKG_VERSION"))),
+            h_flex().child(
+                Button::new("version-history")
+                    .ghost()
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground)
+                    .label(concat!("sub-adjust v", env!("CARGO_PKG_VERSION")))
+                    .tooltip("查看更新历史")
+                    .on_click(|_, window, cx| history::open(window, cx)),
+            ),
         )
 }
