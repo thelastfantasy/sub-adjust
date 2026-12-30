@@ -71,8 +71,20 @@ package_macos() {
     # 没有 Apple 开发者证书，使用 ad-hoc 签名；Apple Silicon 上未签名的程序无法运行。
     codesign --force --deep --sign - "$app"
     codesign --verify --deep --strict --verbose=2 "$app"
-    # 自动更新只提供 universal 版本
-    [ "$arch_label" = universal ] && update_package macos-universal "$stage/dmg" sub-adjust.app
+    # 自动更新包按架构分开（各约一半大小，下载更快，也不超过 jsDelivr 单文件 20MB 的限制）：
+    # 已安装的 universal 版本会被替换为本机架构的版本
+    if [ "$arch_label" = universal ]; then
+        local arch thin
+        for arch in aarch64 x86_64; do
+            thin="$stage/update-$arch/sub-adjust.app"
+            mkdir -p "$(dirname "$thin")"
+            cp -R "$app" "$thin"
+            lipo "$bin" -thin "$([ $arch = aarch64 ] && echo arm64 || echo x86_64)" -output "$thin/Contents/MacOS/sub-adjust"
+            codesign --force --deep --sign - "$thin"
+            codesign --verify --deep --strict "$thin"
+            update_package "macos-$arch" "$(dirname "$thin")" sub-adjust.app
+        done
+    fi
 
     # dmg：.app + 指向 /Applications 的快捷方式，打开后拖拽安装
     ln -s /Applications "$stage/dmg/Applications"

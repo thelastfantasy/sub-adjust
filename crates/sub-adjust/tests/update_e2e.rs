@@ -79,7 +79,11 @@ fn setup(name: &str) -> Setup {
         Setup {
             program: bin.clone(),
             targets: vec![("sub-adjust.app/Contents/MacOS/sub-adjust".into(), bin)],
-            key: "macos-universal",
+            key: if cfg!(target_arch = "aarch64") {
+                "macos-aarch64"
+            } else {
+                "macos-x86_64"
+            },
             root,
         }
     } else {

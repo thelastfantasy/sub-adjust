@@ -19,7 +19,7 @@ pub enum Kind {
     /// Windows 解压版：目录中的 `sub-adjust.exe` 与 `sub-adjust-cli.exe`。
     Windows { dir: PathBuf },
     /// macOS 应用包。
-    MacApp { bundle: PathBuf },
+    MacApp { bundle: PathBuf, arch: &'static str },
     /// Linux AppImage 文件。
     AppImage { file: PathBuf, arch: &'static str },
     /// Linux 解压版：目录中的 `sub-adjust`。
@@ -70,8 +70,14 @@ pub fn detect(env: &Env, writable: impl Fn(&Path) -> bool) -> Result<Kind, Strin
             if s.starts_with("/Volumes/") {
                 return Err("正在从磁盘映像中运行".into());
             }
+            let arch = match env.arch {
+                "aarch64" => "aarch64",
+                "x86_64" => "x86_64",
+                other => return Err(format!("不支持的架构 {other}")),
+            };
             Kind::MacApp {
                 bundle: bundle.to_path_buf(),
+                arch,
             }
         }
         "linux" => {
@@ -123,7 +129,8 @@ impl Kind {
     pub fn package_key(&self) -> String {
         match self {
             Kind::Windows { .. } => "windows-x64".into(),
-            Kind::MacApp { .. } => "macos-universal".into(),
+            // 更新包按架构分开，已安装的 universal 版本会被替换为本机架构的版本
+            Kind::MacApp { arch, .. } => format!("macos-{arch}"),
             Kind::AppImage { arch, .. } => format!("linux-{arch}-appimage"),
             Kind::LinuxPortable { arch, .. } => format!("linux-{arch}"),
         }
@@ -133,7 +140,7 @@ impl Kind {
     fn parent(&self) -> PathBuf {
         let path = match self {
             Kind::Windows { dir } | Kind::LinuxPortable { dir, .. } => return dir.clone(),
-            Kind::MacApp { bundle } => bundle,
+            Kind::MacApp { bundle, .. } => bundle,
             Kind::AppImage { file, .. } => file,
         };
         path.parent().map(Path::to_path_buf).unwrap_or_default()
@@ -146,7 +153,7 @@ impl Kind {
                 .iter()
                 .map(|n| (PathBuf::from(n), dir.join(n)))
                 .collect(),
-            Kind::MacApp { bundle } => vec![(PathBuf::from("sub-adjust.app"), bundle.clone())],
+            Kind::MacApp { bundle, .. } => vec![(PathBuf::from("sub-adjust.app"), bundle.clone())],
             Kind::AppImage { file, .. } => vec![(PathBuf::from("sub-adjust.AppImage"), file.clone())],
             Kind::LinuxPortable { dir, .. } => vec![(PathBuf::from("sub-adjust"), dir.join("sub-adjust"))],
         }
@@ -156,7 +163,7 @@ impl Kind {
     pub fn launch_path(&self) -> PathBuf {
         match self {
             Kind::Windows { dir } => dir.join("sub-adjust.exe"),
-            Kind::MacApp { bundle } => bundle.join("Contents/MacOS/sub-adjust"),
+            Kind::MacApp { bundle, .. } => bundle.join("Contents/MacOS/sub-adjust"),
             Kind::AppImage { file, .. } => file.clone(),
             Kind::LinuxPortable { dir, .. } => dir.join("sub-adjust"),
         }
@@ -307,7 +314,7 @@ mod tests {
             ok,
         )
         .unwrap();
-        assert_eq!(mac.package_key(), "macos-universal");
+        assert_eq!(mac.package_key(), "macos-x86_64");
         assert_eq!(
             mac.launch_path(),
             PathBuf::from("/Applications/sub-adjust.app/Contents/MacOS/sub-adjust")
@@ -425,7 +432,10 @@ mod tests {
         let bundle = root.join("sub-adjust.app");
         fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
         fs::write(bundle.join("Contents/MacOS/sub-adjust"), b"old").unwrap();
-        let kind = Kind::MacApp { bundle: bundle.clone() };
+        let kind = Kind::MacApp {
+            bundle: bundle.clone(),
+            arch: "aarch64",
+        };
         let pkg = payload(&root, &[("sub-adjust.app/Contents/MacOS/sub-adjust", b"new")]);
         let applied = stage(&pkg, &kind).unwrap().apply().unwrap();
         assert_eq!(fs::read(kind.launch_path()).unwrap(), b"new");
