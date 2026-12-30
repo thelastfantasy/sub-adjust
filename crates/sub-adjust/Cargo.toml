@@ -34,6 +34,10 @@ tar = { version = "0.4", default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
+[dev-dependencies]
+# 检查内置字体子集是否包含界面上的全部文字（与 gpui 依赖的版本相同）
+ttf-parser = "0.25"
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
@@ -50,10 +54,12 @@ section = "video"
 extended-description = "字幕时间轴批量调整、SRT 转 ASS、帧率转换工具，支持 SRT / ASS / SSA。"
 # $auto 为直接链接的库；Vulkan 与 fontconfig 在运行时加载，需单独声明
 depends = "$auto, libvulkan1, libfontconfig1"
-recommends = "mesa-vulkan-drivers"
+# apt 默认会一并安装 Recommends：软件渲染驱动、中文字体（程序内置的字体只含界面用字，文件名等需要系统字体）
+recommends = "mesa-vulkan-drivers, libegl-mesa0, fonts-noto-cjk | fonts-wqy-microhei"
 assets = [
     ["target/release/sub-adjust", "usr/bin/", "755"],
     ["../../assets/linux/sub-adjust.desktop", "usr/share/applications/", "644"],
     ["../../assets/linux/sub-adjust-256.png", "usr/share/icons/hicolor/256x256/apps/sub-adjust.png", "644"],
     ["../../README.md", "usr/share/doc/sub-adjust/README.md", "644"],
+    ["../../assets/fonts/LICENSE-OFL.txt", "usr/share/doc/sub-adjust/LICENSE-OFL.txt", "644"],
 ]

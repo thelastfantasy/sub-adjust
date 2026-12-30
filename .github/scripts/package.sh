@@ -107,6 +107,8 @@ package_linux() {
     # tar.gz：解压即用
     mkdir "$stage/$name"
     cp "$dir/sub-adjust" "${common_files[@]}" assets/linux/sub-adjust.desktop "$stage/$name/"
+    # Linux 版内置了 Noto Sans CJK 的子集（SIL OFL 1.1），许可证随程序分发
+    cp assets/fonts/LICENSE-OFL.txt "$stage/$name/"
     cp assets/linux/sub-adjust-256.png "$stage/$name/sub-adjust.png"
     tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
     update_package "linux-$appimage_arch" "$stage/$name" sub-adjust
@@ -121,6 +123,8 @@ package_linux() {
     for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
         cp -L "$(ldconfig -p | awk -v l="$lib" -v a="$ld_arch" '$1 == l && index($0, a) { print $NF; exit }')" "$appdir/usr/lib/"
     done
+    mkdir -p "$appdir/usr/share/doc/sub-adjust"
+    cp LICENSE assets/fonts/LICENSE-OFL.txt "$appdir/usr/share/doc/sub-adjust/"
     cp assets/linux/sub-adjust.desktop "$appdir/usr/share/applications/"
     cp assets/linux/sub-adjust-256.png "$appdir/usr/share/icons/hicolor/256x256/apps/sub-adjust.png"
     cp assets/linux/sub-adjust.desktop "$appdir/"

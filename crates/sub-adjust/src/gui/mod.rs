@@ -5,7 +5,10 @@
 mod adjust;
 mod controls;
 mod convert;
+#[cfg(target_os = "linux")]
+mod fonts;
 mod fps;
+mod graphics;
 mod selection;
 mod state;
 mod updater;
@@ -28,12 +31,12 @@ use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarGroup, Sidebar
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
-    WindowBounds, WindowOptions, div, point, px, size,
+    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Decorations, Div, Entity, ExternalPaths, PathPromptOptions,
+    SharedString, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
 use subtitle_core::Format;
 
@@ -42,6 +45,7 @@ use crate::update;
 use selection::{Check, FileSelection, Row};
 
 const ISSUES_URL: &str = "https://github.com/thelastfantasy/sub-adjust/issues";
+const WINDOW_TITLE: &str = concat!("sub-adjust v", env!("CARGO_PKG_VERSION"));
 
 // 默认的 `Assets` 只含组件自带的图标，这里额外嵌入界面用到的几个 Lucide 图标
 gpui_kit::assets::icon_assets!(
@@ -80,8 +84,14 @@ impl gpui_kit::AssetSource for AppAssets {
 }
 
 pub fn run() {
-    gpui_kit::application().with_assets(AppAssets).run(|cx| {
+    let saved_env = graphics::apply_env();
+    gpui_kit::application().with_assets(AppAssets).run(move |cx| {
+        // 内置字体要在 init 之前注册：init 解析等宽字体时，系统没有任何字体会 panic
+        #[cfg(target_os = "linux")]
+        let system_fonts = fonts::install_fallback(cx);
         gpui_kit::init(cx);
+        #[cfg(target_os = "linux")]
+        fonts::apply_theme_fallback(&system_fonts, cx);
         // 内容可滚动时始终显示（细）滚动条，而不是只在滚动时短暂出现
         Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
         // 自动更新重启后，新窗口出现在原来的位置、保持原来的大小
@@ -101,15 +111,27 @@ pub fn run() {
             window_bounds: Some(window_bounds),
             window_min_size: Some(size(px(720.), px(560.))),
             titlebar: Some(gpui_kit::TitlebarOptions {
-                title: Some(format!("sub-adjust v{}", env!("CARGO_PKG_VERSION")).into()),
+                title: Some(WINDOW_TITLE.into()),
                 ..Default::default()
             }),
+            // 与 sub-adjust.desktop 的文件名、StartupWMClass 一致，桌面环境据此显示图标和名称
+            app_id: Some("sub-adjust".into()),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| {
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            // 窗口（及其渲染器）已创建，不再需要强制 OpenGL 的环境变量
+            graphics::restore_env(saved_env);
             cx.new(|cx| MainView::new(restored, window, cx))
+        });
+        cx.spawn(async move |_| {
+            // 没有可用的显卡驱动、连不上显示服务器等：给出提示并以非零状态退出，而不是留下一个没有窗口的进程
+            if let Err(e) = opened.await {
+                log::error!("无法打开窗口：{e:#}");
+                graphics::report_failure(&format!("{e:#}"));
+                std::process::exit(1);
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
     });
 }
 
@@ -146,6 +168,8 @@ struct MainView {
     convert: Entity<convert::ConvertPage>,
     fps: Entity<fps::FpsPage>,
     update: updater::Status,
+    /// Linux 上系统缺少中文字体时的提示（见 [`fonts`]）。
+    font_prompt: Option<AnyView>,
 }
 
 impl MainView {
@@ -161,6 +185,10 @@ impl MainView {
             convert: cx.new(|cx| convert::ConvertPage::new(convert_dir, window, cx)),
             fps: cx.new(|cx| fps::FpsPage::new(window, cx)),
             update: updater::Status::default(),
+            #[cfg(target_os = "linux")]
+            font_prompt: fonts::FontPrompt::new_if_needed(cx).map(Into::into),
+            #[cfg(not(target_os = "linux"))]
+            font_prompt: None,
         };
         if let Some(s) = restored {
             view.page = Page::ALL.get(s.page).copied().unwrap_or(Page::Adjust);
@@ -173,6 +201,7 @@ impl MainView {
         }
         updater::start(window, cx);
         update::report_started();
+        check_renderer(window, cx);
         view
     }
 
@@ -245,24 +274,57 @@ impl MainView {
                 ),
             )
             .child(SidebarGroup::new("功能").child(SidebarMenu::new().children(items)))
-            .footer(SidebarFooter::new().child(version_footer::footer(updater::notice(self, cx), cx)))
+            .footer(
+                SidebarFooter::new().child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .children(self.font_prompt.clone())
+                        .child(version_footer::footer(updater::notice(self, cx), cx)),
+                ),
+            )
     }
 }
 
 impl Render for MainView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.page {
             Page::Adjust => self.adjust.clone().into_any_element(),
             Page::Convert => self.convert.clone().into_any_element(),
             Page::Fps => self.fps.clone().into_any_element(),
         };
+        // 系统不画标题栏时（GNOME Wayland 等客户端装饰）自己画：可拖动、双击最大化、带窗口按钮；
+        // X11 与支持服务端装饰的桌面由系统画，这里不重复
+        let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
 
-        h_flex()
+        v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.sidebar(cx))
-            .child(div().flex_1().min_w_0().h_full().child(content))
+            .when(client_decorated, |this| {
+                this.child(TitleBar::new().child(div().text_sm().child(WINDOW_TITLE)))
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(cx))
+                    .child(div().flex_1().min_w_0().h_full().child(content)),
+            )
+    }
+}
+
+/// 用的是显示全黑的旧版软件 Vulkan 时，以 OpenGL 模式重新启动（见 [`graphics`]）。
+fn check_renderer(window: &Window, cx: &mut App) {
+    let Some(specs) = window.gpu_specs() else { return };
+    log::info!("显卡：{specs:?}");
+    if graphics::Renderer::from_env() == graphics::Renderer::Auto
+        && graphics::is_broken_software_vulkan(specs.is_software_emulated, &specs.driver_name, &specs.driver_info)
+    {
+        log::warn!("旧版 lavapipe（{}）显示不正常，改用 OpenGL 重新启动", specs.driver_info);
+        if graphics::relaunch_with_gl() {
+            cx.defer(|cx| cx.quit());
+        }
     }
 }
 

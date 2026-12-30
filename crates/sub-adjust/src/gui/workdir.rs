@@ -66,8 +66,13 @@ fn portable_dir(env: &Env) -> Option<PathBuf> {
 }
 
 /// 是否为安装目录（而非用户自己放置程序的文件夹）。
-/// 按字符串判断，同时兼容 `/` 与 `\` 分隔符，便于在任意平台上测试。
 pub(crate) fn is_installed_location(dir: &Path) -> bool {
+    is_installed_location_on(dir, std::env::consts::OS)
+}
+
+/// [`is_installed_location`] 的实现，`os` 取 `std::env::consts::OS` 的值。
+/// 按字符串判断，同时兼容 `/` 与 `\` 分隔符，便于在任意平台上测试。
+pub(crate) fn is_installed_location_on(dir: &Path, os: &str) -> bool {
     let s = dir.to_string_lossy();
     let unix = ["/Applications", "/usr", "/opt", "/System"]
         .iter()
@@ -77,14 +82,18 @@ pub(crate) fn is_installed_location(dir: &Path) -> bool {
         .iter()
         .any(|p| matches!(p.as_str(), "program files" | "program files (x86)" | "windowsapps"))
         || parts.windows(2).any(|w| w[0] == "scoop" && w[1] == "apps");
-    unix || windows || parts.last().is_some_and(|p| p == "applications")
+    // macOS 的 ~/Applications 是安装位置；Linux 上同名目录是 AppImageLauncher 等放 AppImage 的地方，不算
+    let mac_user_apps = os == "macos" && parts.last().is_some_and(|p| p == "applications");
+    unix || windows || mac_user_apps
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
-fn state_file() -> Option<PathBuf> {
+/// 保存设置的目录：Windows 为 `%APPDATA%\sub-adjust`，macOS 为 `~/Library/Application Support/sub-adjust`，
+/// 其他系统为 `$XDG_CONFIG_HOME/sub-adjust`（默认 `~/.config/sub-adjust`）。
+pub(crate) fn config_dir() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
@@ -94,7 +103,11 @@ fn state_file() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| home_dir().map(|h| h.join(".config")))
     };
-    Some(base?.join("sub-adjust").join("last_dir"))
+    Some(base?.join("sub-adjust"))
+}
+
+fn state_file() -> Option<PathBuf> {
+    Some(config_dir()?.join("last_dir"))
 }
 
 fn load_last_dir() -> Option<PathBuf> {
@@ -176,6 +189,13 @@ mod tests {
         } else {
             assert_eq!(fallback, PathBuf::from("/Users/u/Downloads"));
         }
+    }
+
+    #[test]
+    fn user_applications_folder_is_installed_only_on_macos() {
+        assert!(is_installed_location_on(Path::new("/Users/u/Applications"), "macos"));
+        assert!(!is_installed_location_on(Path::new("/home/u/Applications"), "linux"));
+        assert!(is_installed_location_on(Path::new("/opt/sub-adjust"), "linux"));
     }
 
     #[test]
