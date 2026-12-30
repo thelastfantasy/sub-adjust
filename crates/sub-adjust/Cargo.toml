@@ -20,6 +20,16 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 gpui-kit = "1.1.0"
+log = "0.4"
+# 自动更新：reqwest / ring 已被 gpui-kit 间接依赖，这里只多开启 blocking 客户端
+base64 = "0.22"
+flate2 = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "system-proxy", "socks"] }
+ring = "0.17"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = { version = "0.4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

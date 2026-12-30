@@ -1827,6 +1827,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6060,6 +6070,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "release-tool"
+version = "2.4.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "ring",
+ "semver",
+ "serde_json",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6074,6 +6095,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -6870,20 +6892,29 @@ dependencies = [
 
 [[package]]
 name = "sub-adjust"
-version = "2.3.1"
+version = "2.4.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clap",
  "env_logger",
+ "flate2",
  "gpui-kit",
+ "log",
+ "reqwest",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
  "subtitle-core",
+ "tar",
  "windows-sys 0.61.2",
  "winresource",
 ]
 
 [[package]]
 name = "subtitle-core"
-version = "2.3.1"
+version = "2.4.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -7019,6 +7050,16 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]

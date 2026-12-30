@@ -1,0 +1,288 @@
+//! 自动更新：后台检查 → 下载 → 校验 → 替换 → 重启，全程静默。
+//!
+//! - 版本信息 `latest.json` 必须有正确的 Ed25519 签名，更新包按其中的 SHA-256 校验（[`manifest`]）。
+//! - 依次尝试 jsDelivr、GitHub、公共加速代理，照顾国内网络（[`net`]）。
+//! - 只更新便携版本，安装目录交给安装程序或包管理器（[`install`]）。
+//! - 重启后新进程报告"已正常启动"，旧进程才退出；超时则恢复旧版本（[`relaunch`]）。
+//!
+//! 设置环境变量 `SUB_ADJUST_NO_UPDATE=1` 可关闭自动更新。
+
+pub mod install;
+pub mod manifest;
+mod net;
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, bail};
+
+pub use install::Kind;
+
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// 新进程启动成功后写入这个环境变量指定的文件，通知旧进程退出。
+const HANDSHAKE_ENV: &str = "SUB_ADJUST_UPDATE_HANDSHAKE";
+/// 重启时用来恢复界面状态的文件。
+pub const RESTORE_ENV: &str = "SUB_ADJUST_RESTORE";
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 更新的配置。正式版固定使用官方源与内置公钥；
+/// 调试构建默认不更新，可通过环境变量指向本地服务器测试完整流程。
+#[derive(Debug, Clone)]
+pub struct Config {
+    sources: net::Sources,
+    public_key: Vec<u8>,
+    cache_dir: PathBuf,
+    install: install::Env,
+}
+
+impl Config {
+    /// 从环境读取配置；自动更新被关闭或不可用时返回原因。
+    pub fn from_env() -> Result<Self, String> {
+        if std::env::var_os("SUB_ADJUST_NO_UPDATE").is_some_and(|v| !v.is_empty() && v != "0") {
+            return Err("已通过 SUB_ADJUST_NO_UPDATE 关闭自动更新".into());
+        }
+        let mut config = Config {
+            sources: net::Sources::Official,
+            public_key: manifest::decode_public_key(manifest::PUBLIC_KEY).map_err(|e| e.to_string())?,
+            cache_dir: cache_dir().ok_or("无法确定缓存目录")?,
+            install: install::Env::current(),
+        };
+        if cfg!(debug_assertions) {
+            // 调试构建（cargo run）不能把自己替换成正式版；只有显式指定测试源时才走更新流程
+            let var = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+            let source = var("SUB_ADJUST_UPDATE_SOURCE").ok_or("调试构建不自动更新")?;
+            config.sources = net::Sources::Custom(source);
+            if let Some(key) = var("SUB_ADJUST_UPDATE_PUBKEY") {
+                config.public_key = manifest::decode_public_key(&key).map_err(|e| e.to_string())?;
+            }
+            if let Some(dir) = var("SUB_ADJUST_UPDATE_CACHE") {
+                config.cache_dir = PathBuf::from(dir);
+            }
+        }
+        Ok(config)
+    }
+}
+
+fn cache_dir() -> Option<PathBuf> {
+    let home = || std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        home().map(|h| h.join("Library/Caches"))
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".cache")))
+    };
+    Some(base?.join("sub-adjust"))
+}
+
+/// 追加一行到更新日志（GUI 版没有控制台，出问题时可以看这个文件）。
+pub fn log(message: &str) {
+    ::log::info!("{message}");
+    let Some(dir) = cache_dir() else { return };
+    let path = dir.join("update.log");
+    let _ = std::fs::create_dir_all(&dir);
+    if path.metadata().is_ok_and(|m| m.len() > 256 * 1024) {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{secs}] v{CURRENT_VERSION}: {message}");
+    }
+}
+
+pub enum Outcome {
+    UpToDate,
+    /// 当前安装方式不支持自动更新，或上次更新到该版本失败。
+    Skipped(String),
+    Ready(Ready),
+}
+
+/// 已下载并解压、等待替换的更新。
+pub struct Ready {
+    pub version: String,
+    pub kind: Kind,
+    staged: install::Staged,
+    cache_dir: PathBuf,
+}
+
+/// 检查、下载并解压更新（阻塞，需在后台线程中调用）。
+pub fn prepare(config: &Config) -> anyhow::Result<Outcome> {
+    let kind = match install::detect(&config.install, install::is_writable) {
+        Ok(kind) => kind,
+        Err(reason) => return Ok(Outcome::Skipped(reason)),
+    };
+    kind.cleanup();
+    let manifest = net::fetch_manifest(&config.sources, &config.public_key)?;
+    if !manifest::is_newer(&manifest.version, CURRENT_VERSION) {
+        return Ok(Outcome::UpToDate);
+    }
+    if failed_version(&config.cache_dir).as_deref() == Some(manifest.version.as_str()) {
+        return Ok(Outcome::Skipped(format!(
+            "上次更新到 {} 失败，等待下一个版本",
+            manifest.version
+        )));
+    }
+    let key = kind.package_key();
+    let Some(pkg) = manifest.packages.get(&key) else {
+        return Ok(Outcome::Skipped(format!("{} 没有 {key} 的更新包", manifest.version)));
+    };
+    let payload = net::download(
+        &config.sources,
+        &manifest.version,
+        pkg,
+        &config.cache_dir.join("update"),
+    )?;
+    let staged = install::stage(&payload, &kind)?;
+    log(&format!("已准备好 {}", manifest.version));
+    Ok(Outcome::Ready(Ready {
+        version: manifest.version,
+        kind,
+        staged,
+        cache_dir: config.cache_dir.clone(),
+    }))
+}
+
+impl Ready {
+    /// 只替换文件，不重启（命令行 `update` 使用）。
+    pub fn install(self) -> anyhow::Result<String> {
+        self.staged.apply()?.commit();
+        clean_downloads(&self.cache_dir);
+        log(&format!("已更新到 {}", self.version));
+        Ok(self.version)
+    }
+
+    /// 替换文件并启动新版本，新版本报告启动成功后返回 `Ok`，调用方随即退出。
+    /// 新版本没能正常启动时恢复旧文件、记下这个版本不再重试，并返回错误（旧进程继续运行）。
+    pub fn install_and_relaunch(self, restore: Option<&Path>) -> anyhow::Result<String> {
+        let applied = self.staged.apply()?;
+        match relaunch(&self.kind.launch_path(), restore) {
+            Ok(()) => {
+                applied.commit();
+                clean_downloads(&self.cache_dir);
+                log(&format!("已更新到 {} 并重启", self.version));
+                Ok(self.version)
+            }
+            Err(e) => {
+                let restored = applied.rollback();
+                record_failed_version(&self.cache_dir, &self.version);
+                log(&format!("新版本 {} 启动失败，已恢复旧版本：{e:#}", self.version));
+                restored?;
+                Err(e)
+            }
+        }
+    }
+}
+
+fn clean_downloads(cache_dir: &Path) {
+    let _ = std::fs::remove_dir_all(cache_dir.join("update"));
+}
+
+fn failed_file(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("update-failed-version")
+}
+
+fn failed_version(cache_dir: &Path) -> Option<String> {
+    Some(std::fs::read_to_string(failed_file(cache_dir)).ok()?.trim().to_owned())
+}
+
+fn record_failed_version(cache_dir: &Path, version: &str) {
+    let _ = std::fs::create_dir_all(cache_dir);
+    let _ = std::fs::write(failed_file(cache_dir), version);
+}
+
+/// 启动 `program`，等待它通过握手文件报告启动成功。
+fn relaunch(program: &Path, restore: Option<&Path>) -> anyhow::Result<()> {
+    let handshake = std::env::temp_dir().join(format!("sub-adjust-handshake-{}", std::process::id()));
+    let _ = std::fs::remove_file(&handshake);
+    let mut cmd = Command::new(program);
+    cmd.env(HANDSHAKE_ENV, &handshake).env_remove(RESTORE_ENV);
+    if let Some(restore) = restore {
+        cmd.env(RESTORE_ENV, restore);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        cmd.current_dir(cwd);
+    }
+    let mut child = cmd.spawn().with_context(|| format!("无法启动 {}", program.display()))?;
+    let start = Instant::now();
+    loop {
+        if handshake.exists() {
+            let _ = std::fs::remove_file(&handshake);
+            return Ok(());
+        }
+        if let Some(status) = child.try_wait()? {
+            bail!("新版本启动后立即退出（{status}）");
+        }
+        if start.elapsed() > HANDSHAKE_TIMEOUT {
+            let _ = child.kill();
+            bail!("新版本 {} 秒内没有完成启动", HANDSHAKE_TIMEOUT.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// 由自动更新启动的新进程在窗口正常打开后调用，通知旧进程退出。
+pub fn report_started() {
+    if let Some(path) = std::env::var_os(HANDSHAKE_ENV) {
+        let _ = std::fs::write(path, b"ok");
+        // SAFETY: 在主线程启动阶段调用，此时没有其他线程读取环境变量
+        unsafe { std::env::remove_var(HANDSHAKE_ENV) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(windows)]
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(format!("{name}.cmd"));
+        std::fs::write(&path, format!("@echo off\r\n{body}\r\n")).unwrap();
+        path
+    }
+
+    #[test]
+    fn relaunch_waits_for_handshake() {
+        let dir = std::env::temp_dir().join(format!("sub-adjust-relaunch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ok, exits) = if cfg!(windows) {
+            (
+                format!("echo ok> \"%{HANDSHAKE_ENV}%\"\r\nping -n 3 127.0.0.1 >nul"),
+                "exit /b 3".to_owned(),
+            )
+        } else {
+            (format!("echo ok > \"${HANDSHAKE_ENV}\"\nsleep 2"), "exit 3".to_owned())
+        };
+        relaunch(&script(&dir, "good", &ok), None).unwrap();
+        let err = relaunch(&script(&dir, "crash", &exits), None).unwrap_err();
+        assert!(err.to_string().contains("立即退出"), "{err}");
+        assert!(relaunch(&dir.join("missing"), None).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_version_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("sub-adjust-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(failed_version(&dir), None);
+        record_failed_version(&dir, "9.9.9");
+        assert_eq!(failed_version(&dir).as_deref(), Some("9.9.9"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

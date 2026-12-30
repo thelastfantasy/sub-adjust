@@ -8,6 +8,7 @@
 pub mod cli;
 pub mod gui;
 pub mod jobs;
+pub mod update;
 
 /// 执行命令行模式，出错时打印错误并以非零状态退出。
 pub fn run_cli(cli: cli::Cli) {

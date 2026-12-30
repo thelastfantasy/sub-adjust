@@ -6,7 +6,17 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::jobs;
+
+/// 重启后恢复用的勾选状态。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionState {
+    pub files: Vec<PathBuf>,
+    pub checked: Vec<PathBuf>,
+    pub expanded: Vec<PathBuf>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
@@ -160,6 +170,36 @@ impl FileSelection {
     pub fn dir_check(&self, dir: &Path) -> Check {
         let under: Vec<&PathBuf> = self.files.iter().filter(|f| f.starts_with(dir)).collect();
         check_of(under.iter().filter(|f| self.checked.contains(**f)).count(), under.len())
+    }
+
+    pub fn state(&self) -> SelectionState {
+        let mut expanded: Vec<PathBuf> = self.expanded.iter().cloned().collect();
+        expanded.sort();
+        SelectionState {
+            files: self.files.clone(),
+            checked: self.selected(),
+            expanded,
+        }
+    }
+
+    /// 恢复勾选与展开状态。树形模式下文件列表以重新扫描的结果为准：
+    /// 保存时已有的文件恢复当时的勾选，新出现的文件按默认规则；扁平模式恢复原来的文件列表。
+    pub fn restore(&mut self, state: &SelectionState) {
+        if self.root.is_none() {
+            self.set_files(state.files.clone());
+        }
+        let known: HashSet<&PathBuf> = state.files.iter().collect();
+        let checked: HashSet<&PathBuf> = state.checked.iter().collect();
+        for file in &self.files {
+            if known.contains(file) {
+                if checked.contains(file) {
+                    self.checked.insert(file.clone());
+                } else {
+                    self.checked.remove(file);
+                }
+            }
+        }
+        self.expanded = state.expanded.iter().cloned().collect();
     }
 
     pub fn toggle_expanded(&mut self, dir: &Path) {
@@ -350,6 +390,33 @@ mod tests {
         sel.set_all(true);
         sel.set_root(PathBuf::from("/other"));
         assert!(sel.is_empty() && sel.selected_count() == 0);
+    }
+
+    #[test]
+    fn state_roundtrip_keeps_choices_and_defaults_new_files() {
+        let mut sel = sample();
+        sel.toggle_file(&p("a.ass"));
+        sel.toggle_file(&p("S1/x.srt"));
+        sel.toggle_expanded(&p("S1"));
+        let state = sel.state();
+
+        // 重启后重新扫描：多了一个根目录新文件
+        let mut restored = FileSelection::tree(PathBuf::from("/r"));
+        let mut files = state.files.clone();
+        files.push(p("new.srt"));
+        restored.set_files(files);
+        restored.restore(&state);
+        assert!(!restored.is_checked(&p("a.ass")), "保持取消");
+        assert!(restored.is_checked(&p("S1/x.srt")), "保持勾选");
+        assert!(restored.is_checked(&p("new.srt")), "新文件按默认规则");
+        assert_eq!(restored.rows().len(), sel.rows().len() + 1, "展开状态恢复");
+
+        let mut flat = FileSelection::flat();
+        flat.add([PathBuf::from("/a/x.srt"), PathBuf::from("/b/y.ass")]);
+        flat.toggle_file(Path::new("/a/x.srt"));
+        let mut back = FileSelection::flat();
+        back.restore(&flat.state());
+        assert_eq!(back.state(), flat.state());
     }
 
     #[test]

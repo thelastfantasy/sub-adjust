@@ -67,7 +67,7 @@ fn portable_dir(env: &Env) -> Option<PathBuf> {
 
 /// 是否为安装目录（而非用户自己放置程序的文件夹）。
 /// 按字符串判断，同时兼容 `/` 与 `\` 分隔符，便于在任意平台上测试。
-fn is_installed_location(dir: &Path) -> bool {
+pub(crate) fn is_installed_location(dir: &Path) -> bool {
     let s = dir.to_string_lossy();
     let unix = ["/Applications", "/usr", "/opt", "/System"]
         .iter()

@@ -42,6 +42,17 @@
 - 放在普通文件夹中的 macOS `.app`、Linux AppImage：程序所在的文件夹；
 - 安装到「应用程序」、通过 deb 安装等：上次选择的目录，首次使用时为「下载」文件夹（Linux 为主目录）。
 
+## 自动更新
+
+从 2.4.0 开始，图形界面会在后台自动更新：启动约 10 秒后检查新版本（之后每 6 小时检查一次），下载并校验完成后自动替换并重启，重启后回到原来的页面、目录和输入内容。正在处理文件时会等处理结束再重启。整个过程不弹出任何提示。
+
+- 适用于：Windows 解压版、macOS 的 `.app`、Linux 的 AppImage 与 tar.gz 解压版（需要对程序所在文件夹有写入权限）。
+- 不适用于：装在 Program Files、通过 scoop 或 deb 安装、直接在 dmg 里运行的程序，这些情况下不会做任何事。
+- 下载源依次为 jsDelivr、GitHub、公共 GitHub 加速代理，并会使用系统代理设置。版本信息带有 Ed25519 签名，更新包按其中记录的 SHA-256 校验，任何一项不符都不会安装。
+- 命令行版不会自动更新，可以手动执行 `sub-adjust update`（Windows 为 `sub-adjust-cli update`）。
+- 设置环境变量 `SUB_ADJUST_NO_UPDATE=1` 可以关闭自动更新。更新日志在缓存目录的 `sub-adjust/update.log` 中（Windows：`%LOCALAPPDATA%`，macOS：`~/Library/Caches`，Linux：`~/.cache`）。
+- 2.3.1 及更早的版本没有这个功能，需要手动下载一次新版本。
+
 # 功能
 
 双击运行进入图形界面，三个功能在左侧切换，处理完成后会列出生成的文件（可一键在文件夹中显示）、失败原因和注意事项。时间轴调整和 SRT 转 ASS 可以把文件夹（或其中的文件）拖进窗口来切换目录。
@@ -92,7 +103,7 @@ Windows 版本的免费代码签名由 [SignPath.io](https://signpath.io) 提供
 
 签名的程序均由本仓库的 GitHub Actions 从源码构建（见 `.github/workflows/create-release.yml`）。
 
-隐私说明：本程序不会向任何网络系统传输信息，除非用户主动操作（例如点击「反馈问题」打开 GitHub 页面）。
+隐私说明：本程序只在检查和下载更新时访问网络（jsDelivr、GitHub 及公共 GitHub 加速代理，见上文「自动更新」），请求中只包含程序版本号（User-Agent），不会上传任何文件或个人信息；可以通过环境变量 `SUB_ADJUST_NO_UPDATE=1` 关闭。除此之外，只有用户主动操作时才会访问网络（例如点击「反馈问题」打开 GitHub 页面）。
 
 # 开发
 

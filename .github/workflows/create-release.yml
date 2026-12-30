@@ -94,11 +94,27 @@ jobs:
     needs: [validate_and_tag, build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: dist-*
           merge-multiple: true
           path: dist
+      # 自动更新：汇总各平台更新包，生成并签名 latest.json（私钥在 Secrets 的 UPDATE_SIGNING_KEY 中）。
+      # 未配置私钥时跳过，本次发布不提供自动更新，其他产物照常发布。
+      - name: Sign update manifest
+        id: manifest
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.validate_and_tag.outputs.version }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::未配置 UPDATE_SIGNING_KEY，本次发布不提供自动更新"
+            exit 0
+          fi
+          cargo run --release --locked -p release-tool -- manifest "$VERSION" dist
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+        shell: bash
       - name: Release notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,3 +138,23 @@ jobs:
           target_commitish: ${{ github.sha }}
           body_path: notes.md
           files: dist/*
+
+      # 把更新文件推到 updates 分支（只保留最新一版），供 jsDelivr 分发给国内用户，然后刷新 jsDelivr 缓存
+      - name: Publish update files for jsDelivr
+        if: steps.manifest.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate_and_tag.outputs.version }}
+        run: |
+          mkdir updates
+          cp dist/latest.json dist/latest.json.sig dist/sub-adjust_*_update_*.tar.gz updates/
+          cd updates
+          git init -q -b updates
+          git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "更新文件 $VERSION"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" updates
+          for f in latest.json latest.json.sig; do
+            curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@updates/$f" || echo "::warning::刷新 jsDelivr 缓存失败：$f"
+          done
+        shell: bash
