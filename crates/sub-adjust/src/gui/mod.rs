@@ -9,6 +9,7 @@ mod convert;
 mod fonts;
 mod fps;
 mod graphics;
+mod help;
 mod history;
 mod selection;
 mod state;
@@ -61,7 +62,8 @@ gpui_kit::assets::icon_assets!(
         SquareTerminal,
         Folder,
         ChevronRight,
-        ChevronDown
+        ChevronDown,
+        CircleQuestionMark
     ]
 );
 
@@ -433,6 +435,24 @@ fn field(label: &'static str, control: impl IntoElement) -> impl IntoElement {
     h_flex()
         .gap_3()
         .child(div().w(px(96.)).flex_none().text_sm().child(label))
+        .child(div().flex_1().min_w_0().child(control))
+}
+
+/// 带说明按钮的表单行：标签旁边放一个问号，控件可以比一行高（标签与控件首行对齐）。
+fn field_help(label: &'static str, help: &'static help::Help, control: impl IntoElement) -> impl IntoElement {
+    h_flex()
+        .gap_3()
+        .items_start()
+        .child(
+            h_flex()
+                .w(px(96.))
+                .h_8()
+                .flex_none()
+                .gap_0p5()
+                .text_sm()
+                .child(label)
+                .child(help::help_button(label, help)),
+        )
         .child(div().flex_1().min_w_0().child(control))
 }
 
