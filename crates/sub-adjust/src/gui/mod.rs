@@ -9,6 +9,7 @@ mod fps;
 mod selection;
 mod state;
 mod updater;
+mod version_footer;
 pub(crate) mod workdir;
 
 use std::path::{Path, PathBuf};
@@ -238,35 +239,13 @@ impl MainView {
                                     div()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(concat!("sub-adjust v", env!("CARGO_PKG_VERSION"))),
-                                )
-                                .children(updater::badge(self, cx)),
+                                        .child("sub-adjust"),
+                                ),
                         ),
                 ),
             )
             .child(SidebarGroup::new("功能").child(SidebarMenu::new().children(items)))
-            .footer(
-                SidebarFooter::new().child(
-                    v_flex()
-                        .items_start()
-                        .child(
-                            Button::new("cli-help")
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(IconName::SquareTerminal))
-                                .label("命令行帮助")
-                                .on_click(|_, window, cx| show_cli_help(window, cx)),
-                        )
-                        .child(
-                            Button::new("feedback")
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(IconName::Github))
-                                .label("反馈问题")
-                                .on_click(|_, _, cx| cx.open_url(ISSUES_URL)),
-                        ),
-                ),
-            )
+            .footer(SidebarFooter::new().child(version_footer::footer(updater::notice(self, cx), cx)))
     }
 }
 

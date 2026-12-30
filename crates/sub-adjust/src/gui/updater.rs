@@ -1,4 +1,4 @@
-//! 界面中的一键更新：后台发现并下载好新版本后，侧边栏版本号下方出现"有新版本"，
+//! 界面中的一键更新：后台发现并下载好新版本后，侧边栏底部出现"有新版本"，
 //! 点开查看更新内容，点"立即更新"才替换文件并重启；用户不点就一直不更新。
 
 use std::sync::atomic::Ordering;
@@ -9,10 +9,11 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
 
+use super::version_footer::{Notice, Tone};
 use super::{MainView, RESTARTING, blocking, state};
 use crate::update::{self, Available, Outcome};
 
@@ -148,32 +149,19 @@ pub(super) fn start(window: &mut Window, cx: &mut Context<MainView>) {
     .detach();
 }
 
-/// 侧边栏版本号下方的提醒，没有时为 `None`。
-pub(super) fn badge(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
-    let theme = cx.theme();
-    let (text, color, clickable) = match view.update.badge()? {
-        Badge::Available(version) => (format!("有新版本 {version}"), theme.link, true),
-        Badge::Installing => ("正在更新…".to_owned(), theme.muted_foreground, false),
-        Badge::Failed => ("更新失败，点击查看".to_owned(), theme.danger, true),
-    };
-    let label = if clickable {
-        Button::new("update-badge")
-            .link()
-            .xsmall()
-            .text_color(color)
-            .label(text)
-            .on_click(cx.listener(|_, _, window, cx| open_dialog(cx.entity(), window, cx)))
-            .into_any_element()
-    } else {
-        div().text_xs().text_color(color).child(text).into_any_element()
-    };
-    Some(
-        h_flex()
-            .gap_1p5()
-            .child(div().size(px(6.)).flex_none().rounded_full().bg(color))
-            .child(label)
-            .into_any_element(),
-    )
+/// 侧边栏底部的提示卡片，没有可提示的状态时为 `None`。
+pub(super) fn notice(view: &MainView, cx: &mut Context<MainView>) -> Option<Notice> {
+    let entity = cx.entity();
+    let open = move |window: &mut Window, cx: &mut App| open_dialog(entity.clone(), window, cx);
+    Some(match view.update.badge()? {
+        Badge::Available(version) => Notice::new(Tone::Accent, format!("有新版本 {version}"))
+            .detail("已在后台下载完成")
+            .action("查看并更新", open),
+        Badge::Installing => Notice::new(Tone::Progress, "正在更新…").detail("完成后会自动重启"),
+        Badge::Failed => Notice::new(Tone::Danger, "更新失败")
+            .detail("已恢复为当前版本")
+            .action("查看详情", open),
+    })
 }
 
 /// 更新内容：Markdown，内容长时可滚动。
