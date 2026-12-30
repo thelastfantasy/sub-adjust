@@ -1,0 +1,30 @@
+# macOS arm64 托管 runner 容量紧张时，任务可能排队约 15 分钟后报
+# "The job was not acquired by Runner of type hosted even after multiple attempts" 并被取消。
+# 这发生在任务开始前，timeout-minutes 管不到；这里在 CI / Package 运行失败后检查原因，
+# 只对这种排队失败自动重跑失败的任务，每次运行最多共 3 次。
+# 注意：workflow_run 只使用默认分支（main）上的 workflow 文件，合并到 main 后才生效。
+name: Retry queue failures
+
+on:
+  workflow_run:
+    workflows: [CI, Package]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - name: Rerun jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: .github/scripts/rerun-queue-failures.sh "$RUN_ID"
