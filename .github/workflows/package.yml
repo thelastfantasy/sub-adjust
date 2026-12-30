@@ -57,7 +57,7 @@ jobs:
       # 正式发布且配置了 SIGNPATH_API_TOKEN 时才对 Windows 产物签名
       SIGN: ${{ inputs.sign && secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_targets }}
@@ -69,11 +69,23 @@ jobs:
           sudo curl -fsSL -o /usr/local/bin/appimagetool \
             "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$(uname -m).AppImage"
           sudo chmod +x /usr/local/bin/appimagetool
+      # cargo-deb 上游只发布 amd64 预编译包：x86_64 直接用 install-action 安装；
+      # arm64 上 install-action 会回退到 cargo-binstall 并报警告，因此显式用 cargo-binstall 安装同一版本
       - name: Install cargo-deb
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deb
+          tool: cargo-deb@3.8.0
+      - name: Install cargo-binstall
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+      - name: Install cargo-deb (arm64)
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cargo binstall --no-confirm --locked cargo-deb@3.8.0
       - uses: Swatinem/rust-cache@v2
         with:
           key: package-${{ matrix.target }}
@@ -89,7 +101,7 @@ jobs:
       - name: Upload unsigned executables
         id: upload-unsigned
         if: runner.os == 'Windows' && env.SIGN == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unsigned-${{ matrix.target }}
           path: |
@@ -116,7 +128,7 @@ jobs:
       - name: Package
         shell: bash
         run: .github/scripts/package.sh ${{ matrix.target }} "$VERSION"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.target }}
           path: dist/*

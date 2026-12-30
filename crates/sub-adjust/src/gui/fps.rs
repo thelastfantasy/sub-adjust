@@ -3,9 +3,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, PathPromptOptions, Window, div, px};
+use gpui_kit::{App, Context, Entity, PathPromptOptions, Window, div, px};
 
 use super::selection::FileSelection;
+use super::state::FpsState;
 use super::{action_button, notify_error, page, section};
 use crate::jobs;
 
@@ -31,6 +32,26 @@ impl FpsPage {
             target,
             running: false,
         }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    pub fn snapshot(&self, cx: &App) -> FpsState {
+        FpsState {
+            selection: self.files.state(),
+            source: self.source.read(cx).value().to_string(),
+            target: self.target.read(cx).value().to_string(),
+        }
+    }
+
+    /// 恢复自动更新重启前的状态。
+    pub fn restore(&mut self, state: &FpsState, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.restore(&state.selection);
+        super::set_input(&self.source, &state.source, window, cx);
+        super::set_input(&self.target, &state.target, window, cx);
+        cx.notify();
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {
@@ -84,6 +105,9 @@ impl FpsPage {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if super::restarting(window, cx) {
+            return;
+        }
         let (Some(source), Some(target)) = self.rates(cx) else {
             return notify_error("源帧率和目标帧率必须是大于 0 的数字", window, cx);
         };

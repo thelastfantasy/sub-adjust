@@ -32,7 +32,12 @@
 
 ## Linux
 
-依赖系统的 Vulkan 驱动（大多数发行版默认已安装 Mesa）。AppImage 在部分较新的发行版上需要安装 `libfuse2`（或以 `--appimage-extract-and-run` 参数运行）。
+- 需要 glibc 2.35 及以上（Ubuntu 22.04、Debian 12、Fedora 36 及更新的版本），以及 Vulkan 或 OpenGL（EGL）驱动（大多数发行版默认已安装 Mesa）。
+- 支持 X11 与 Wayland。GNOME 等不提供窗口边框的 Wayland 桌面上，程序自己画标题栏（可拖动，双击最大化，带最小化 / 最大化 / 关闭按钮）。
+- AppImage 需要系统有 `fusermount3`（fuse3，各桌面发行版默认已装），不需要 `libfuse2`；没有 FUSE 的环境（容器、WSL 等）可以加 `--appimage-extract-and-run` 参数运行。
+- 界面字体：程序内置了只含界面用字的中文字体，系统里一个字体都没有也能正常显示。系统没有中文字体时，文件名等其他文字可能显示为方框，左下角会提示「缺少中文字体，点击下载」：点击后下载 Noto Sans CJK SC（约 16MB，与一键更新相同的下载源和签名校验）到 `~/.local/share/fonts/sub-adjust/`，立即生效，不需要 root 权限；不需要时可以点「不再提示」。deb 安装时会一并安装中文字体（`fonts-noto-cjk`）。
+- 显示异常：没有显卡加速时（未开启 3D 加速的虚拟机、远程桌面等）会使用软件渲染。Mesa 24 之前的软件 Vulkan（lavapipe）显示全黑，程序检测到时会自动以 OpenGL 重新启动；也可以用环境变量手动指定：`SUB_ADJUST_RENDERER=gl sub-adjust` 强制 OpenGL，`SUB_ADJUST_RENDERER=vulkan` 关闭自动切换。
+- 打不开窗口（没有可用的显卡驱动等）时会在终端打印原因，并尽量用 `zenity` / `kdialog` 弹窗说明，然后退出。
 
 ## 默认目录
 
@@ -41,6 +46,20 @@
 - 在终端中启动，或在 Windows 上双击 exe：当前目录（即程序所在目录）；
 - 放在普通文件夹中的 macOS `.app`、Linux AppImage：程序所在的文件夹；
 - 安装到「应用程序」、通过 deb 安装等：上次选择的目录，首次使用时为「下载」文件夹（Linux 为主目录）。
+
+## 自动更新
+
+从 2.4.0 开始，图形界面支持一键更新：启动约 10 秒后在后台检查新版本（之后每 6 小时检查一次），发现后先下载并校验，然后在左侧栏底部显示「有新版本 x.y.z」。点开可以查看这一版的更新内容，点「立即更新」后自动替换并重启，回到原来的窗口位置、页面、目录、勾选和输入内容，重启后会提示「已更新到 x.y.z」。
+
+- 不点「立即更新」就不会更新：下载好的更新包只放在缓存目录里，程序文件不会有任何改动。点「稍后」可以关闭提醒，下次启动或出现更新的版本时再提醒。
+- 正在处理文件时不能更新，处理完成后「立即更新」才可以点。更新失败时会恢复为原来的版本，可以在提醒中重试。
+
+- 适用于：Windows 解压版、macOS 的 `.app`、Linux 的 AppImage 与 tar.gz 解压版（需要对程序所在文件夹有写入权限）。AppImage 放在哪里都可以（包括 AppImageLauncher 的 `~/Applications`）；解压版的程序改过名字时不更新，改回 `sub-adjust`（Windows 为 `sub-adjust.exe`）即可。
+- 不适用于：装在 Program Files、通过 scoop 或 deb 安装、直接在 dmg 里运行的程序，以及程序所在文件夹没有写入权限的情况。这时同样会检查新版本，提醒中只说明「请用包管理器更新或重新下载」（可以点「前往下载」打开下载页面），不提供「立即更新」，也不会下载更新包。
+- 下载源依次为 jsDelivr、GitHub、公共 GitHub 加速代理，并会使用系统代理设置。版本信息带有 Ed25519 签名，更新包按其中记录的 SHA-256 校验，任何一项不符都不会安装。
+- 命令行版不会自动更新，可以手动执行 `sub-adjust update`（Windows 为 `sub-adjust-cli update`）。
+- 设置环境变量 `SUB_ADJUST_NO_UPDATE=1` 可以关闭自动更新。更新日志在缓存目录的 `sub-adjust/update.log` 中（Windows：`%LOCALAPPDATA%`，macOS：`~/Library/Caches`，Linux：`~/.cache`）。
+- 2.3.1 及更早的版本没有这个功能，需要手动下载一次新版本。
 
 # 功能
 
@@ -92,7 +111,7 @@ Windows 版本的免费代码签名由 [SignPath.io](https://signpath.io) 提供
 
 签名的程序均由本仓库的 GitHub Actions 从源码构建（见 `.github/workflows/create-release.yml`）。
 
-隐私说明：本程序不会向任何网络系统传输信息，除非用户主动操作（例如点击「反馈问题」打开 GitHub 页面）。
+隐私说明：本程序只在检查和下载更新、以及用户点击下载中文字体时访问网络（jsDelivr、GitHub 及公共 GitHub 加速代理，见上文「自动更新」），请求中只包含程序版本号（User-Agent），不会上传任何文件或个人信息；可以通过环境变量 `SUB_ADJUST_NO_UPDATE=1` 关闭。除此之外，只有用户主动操作时才会访问网络（例如点击「反馈问题」打开 GitHub 页面）。
 
 # 开发
 
@@ -123,6 +142,8 @@ cargo run -p sub-adjust    # 启动界面
 ```
 
 Linux 编译需要的系统库见 `.github/scripts/install-linux-deps.sh`。
+
+Linux 版内置的界面字体（`assets/fonts/`，Noto Sans CJK SC 子集，SIL OFL 1.1，见 `assets/fonts/LICENSE-OFL.txt`）只包含界面上用到的字。新增或修改界面文案后运行 `dev/subset-font.sh` 重新生成（需要 uv；本机缺少编译依赖时用 `CARGO="dev/run.sh cargo" dev/subset-font.sh`），测试会检查界面文字都在子集中。
 
 ### 远程 / 无桌面环境预览界面
 

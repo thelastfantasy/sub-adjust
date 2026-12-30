@@ -5,36 +5,47 @@
 mod adjust;
 mod controls;
 mod convert;
+#[cfg(target_os = "linux")]
+mod fonts;
 mod fps;
+mod graphics;
 mod selection;
-mod workdir;
+mod state;
+mod updater;
+mod version_footer;
+pub(crate) mod workdir;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use controls::Checkbox;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarMode};
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
-    WindowBounds, WindowOptions, div, px, size,
+    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Decorations, Div, Entity, ExternalPaths, PathPromptOptions,
+    SharedString, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
 use subtitle_core::Format;
 
 use crate::jobs::{self, Report};
+use crate::update;
 use selection::{Check, FileSelection, Row};
 
 const ISSUES_URL: &str = "https://github.com/thelastfantasy/sub-adjust/issues";
+const WINDOW_TITLE: &str = concat!("sub-adjust v", env!("CARGO_PKG_VERSION"));
 
 // 默认的 `Assets` 只含组件自带的图标，这里额外嵌入界面用到的几个 Lucide 图标
 gpui_kit::assets::icon_assets!(
@@ -73,21 +84,54 @@ impl gpui_kit::AssetSource for AppAssets {
 }
 
 pub fn run() {
-    gpui_kit::application().with_assets(AppAssets).run(|cx| {
+    let saved_env = graphics::apply_env();
+    gpui_kit::application().with_assets(AppAssets).run(move |cx| {
+        // 内置字体要在 init 之前注册：init 解析等宽字体时，系统没有任何字体会 panic
+        #[cfg(target_os = "linux")]
+        let system_fonts = fonts::install_fallback(cx);
         gpui_kit::init(cx);
+        #[cfg(target_os = "linux")]
+        fonts::apply_theme_fallback(&system_fonts, cx);
         // 内容可滚动时始终显示（细）滚动条，而不是只在滚动时短暂出现
         Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
-        let bounds = Bounds::centered(None, size(px(880.), px(640.)), cx);
+        // 自动更新重启后，新窗口出现在原来的位置、保持原来的大小
+        let restored = state::take();
+        let window_bounds = match restored.as_ref().and_then(|s| s.window) {
+            Some(w) => {
+                let bounds = Bounds::new(point(px(w.x), px(w.y)), size(px(w.width), px(w.height)));
+                if w.maximized {
+                    WindowBounds::Maximized(bounds)
+                } else {
+                    WindowBounds::Windowed(bounds)
+                }
+            }
+            None => WindowBounds::Windowed(Bounds::centered(None, size(px(880.), px(640.)), cx)),
+        };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             window_min_size: Some(size(px(720.), px(560.))),
             titlebar: Some(gpui_kit::TitlebarOptions {
-                title: Some(format!("sub-adjust v{}", env!("CARGO_PKG_VERSION")).into()),
+                title: Some(WINDOW_TITLE.into()),
                 ..Default::default()
             }),
+            // 与 sub-adjust.desktop 的文件名、StartupWMClass 一致，桌面环境据此显示图标和名称
+            app_id: Some("sub-adjust".into()),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(window, cx))).detach_and_log_err(cx);
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            // 窗口（及其渲染器）已创建，不再需要强制 OpenGL 的环境变量
+            graphics::restore_env(saved_env);
+            cx.new(|cx| MainView::new(restored, window, cx))
+        });
+        cx.spawn(async move |_| {
+            // 没有可用的显卡驱动、连不上显示服务器等：给出提示并以非零状态退出，而不是留下一个没有窗口的进程
+            if let Err(e) = opened.await {
+                log::error!("无法打开窗口：{e:#}");
+                graphics::report_failure(&format!("{e:#}"));
+                std::process::exit(1);
+            }
+        })
+        .detach();
     });
 }
 
@@ -123,16 +167,67 @@ struct MainView {
     adjust: Entity<adjust::AdjustPage>,
     convert: Entity<convert::ConvertPage>,
     fps: Entity<fps::FpsPage>,
+    update: updater::Status,
+    /// Linux 上系统缺少中文字体时的提示（见 [`fonts`]）。
+    font_prompt: Option<AnyView>,
 }
 
 impl MainView {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let dir = workdir::initial_dir();
-        Self {
+    /// `restored` 为自动更新重启前保存的界面状态：恢复页面、目录、勾选与输入内容。
+    fn new(restored: Option<state::Snapshot>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let initial = workdir::initial_dir();
+        let dir_or_initial = |dir: Option<&PathBuf>| dir.filter(|d| d.is_dir()).cloned().unwrap_or(initial.clone());
+        let adjust_dir = dir_or_initial(restored.as_ref().map(|s| &s.adjust.dir));
+        let convert_dir = dir_or_initial(restored.as_ref().map(|s| &s.convert.dir));
+        let mut view = Self {
             page: Page::Adjust,
-            adjust: cx.new(|cx| adjust::AdjustPage::new(dir.clone(), window, cx)),
-            convert: cx.new(|cx| convert::ConvertPage::new(dir, window, cx)),
+            adjust: cx.new(|cx| adjust::AdjustPage::new(adjust_dir, window, cx)),
+            convert: cx.new(|cx| convert::ConvertPage::new(convert_dir, window, cx)),
             fps: cx.new(|cx| fps::FpsPage::new(window, cx)),
+            update: updater::Status::default(),
+            #[cfg(target_os = "linux")]
+            font_prompt: fonts::FontPrompt::new_if_needed(cx).map(Into::into),
+            #[cfg(not(target_os = "linux"))]
+            font_prompt: None,
+        };
+        if let Some(s) = restored {
+            view.page = Page::ALL.get(s.page).copied().unwrap_or(Page::Adjust);
+            view.adjust.update(cx, |page, cx| page.restore(&s.adjust, window, cx));
+            view.convert.update(cx, |page, cx| page.restore(&s.convert, window, cx));
+            view.fps.update(cx, |page, cx| page.restore(&s.fps, window, cx));
+            if let Some(notes) = s.update_notes {
+                updater::notify_updated(notes, window, cx);
+            }
+        }
+        updater::start(window, cx);
+        update::report_started();
+        check_renderer(window, cx);
+        view
+    }
+
+    fn busy(&self, cx: &App) -> bool {
+        self.adjust.read(cx).is_running() || self.convert.read(cx).is_running() || self.fps.read(cx).is_running()
+    }
+
+    fn snapshot(&self, window: &Window, cx: &App) -> state::Snapshot {
+        let (bounds, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) => (b, true),
+            WindowBounds::Fullscreen(b) => (b, false),
+        };
+        state::Snapshot {
+            window: Some(state::WindowState {
+                x: bounds.origin.x.into(),
+                y: bounds.origin.y.into(),
+                width: bounds.size.width.into(),
+                height: bounds.size.height.into(),
+                maximized,
+            }),
+            page: Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0),
+            adjust: self.adjust.read(cx).snapshot(cx),
+            convert: self.convert.read(cx).snapshot(cx),
+            fps: self.fps.read(cx).snapshot(cx),
+            update_notes: None,
         }
     }
 
@@ -173,7 +268,7 @@ impl MainView {
                                     div()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(concat!("sub-adjust v", env!("CARGO_PKG_VERSION"))),
+                                        .child("sub-adjust"),
                                 ),
                         ),
                 ),
@@ -182,42 +277,54 @@ impl MainView {
             .footer(
                 SidebarFooter::new().child(
                     v_flex()
-                        .items_start()
-                        .child(
-                            Button::new("cli-help")
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(IconName::SquareTerminal))
-                                .label("命令行帮助")
-                                .on_click(|_, window, cx| show_cli_help(window, cx)),
-                        )
-                        .child(
-                            Button::new("feedback")
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(IconName::Github))
-                                .label("反馈问题")
-                                .on_click(|_, _, cx| cx.open_url(ISSUES_URL)),
-                        ),
+                        .w_full()
+                        .gap_2()
+                        .children(self.font_prompt.clone())
+                        .child(version_footer::footer(updater::notice(self, cx), cx)),
                 ),
             )
     }
 }
 
 impl Render for MainView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.page {
             Page::Adjust => self.adjust.clone().into_any_element(),
             Page::Convert => self.convert.clone().into_any_element(),
             Page::Fps => self.fps.clone().into_any_element(),
         };
+        // 系统不画标题栏时（GNOME Wayland 等客户端装饰）自己画：可拖动、双击最大化、带窗口按钮；
+        // X11 与支持服务端装饰的桌面由系统画，这里不重复
+        let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
 
-        h_flex()
+        v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.sidebar(cx))
-            .child(div().flex_1().min_w_0().h_full().child(content))
+            .when(client_decorated, |this| {
+                this.child(TitleBar::new().child(div().text_sm().child(WINDOW_TITLE)))
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(cx))
+                    .child(div().flex_1().min_w_0().h_full().child(content)),
+            )
+    }
+}
+
+/// 用的是显示全黑的旧版软件 Vulkan 时，以 OpenGL 模式重新启动（见 [`graphics`]）。
+fn check_renderer(window: &Window, cx: &mut App) {
+    let Some(specs) = window.gpu_specs() else { return };
+    log::info!("显卡：{specs:?}");
+    if graphics::Renderer::from_env() == graphics::Renderer::Auto
+        && graphics::is_broken_software_vulkan(specs.is_software_emulated, &specs.driver_name, &specs.driver_info)
+    {
+        log::warn!("旧版 lavapipe（{}）显示不正常，改用 OpenGL 重新启动", specs.driver_info);
+        if graphics::relaunch_with_gl() {
+            cx.defer(|cx| cx.quit());
+        }
     }
 }
 
@@ -773,6 +880,43 @@ fn show_cli_help(window: &mut Window, cx: &mut App) {
 
 fn notify_error(message: &str, window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::error(message.to_owned()), cx);
+}
+
+/// 自动更新正在替换文件、即将重启；此时不再开始新的任务。
+static RESTARTING: AtomicBool = AtomicBool::new(false);
+
+/// 即将因自动更新而重启时提示并返回 `true`，调用方不应再开始任务。
+fn restarting(window: &mut Window, cx: &mut App) -> bool {
+    let restarting = RESTARTING.load(Ordering::SeqCst);
+    if restarting {
+        notify_error("正在安装更新，程序即将自动重启，请稍候", window, cx);
+    }
+    restarting
+}
+
+fn set_input(input: &Entity<InputState>, value: &str, window: &mut Window, cx: &mut App) {
+    let value = value.to_owned();
+    input.update(cx, |state, cx| state.set_value(value, window, cx));
+}
+
+/// 在独立线程中执行阻塞操作（网络、文件替换），不占用界面与后台任务线程。
+async fn blocking<T: Send + 'static>(
+    cx: &gpui_kit::AsyncWindowContext,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    loop {
+        match rx.try_recv() {
+            Ok(value) => return Some(value),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+            }
+        }
+    }
 }
 
 /// 在后台线程执行 `job`，完成后回到 UI 线程调用 `done`。

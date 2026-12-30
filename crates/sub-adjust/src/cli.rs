@@ -100,6 +100,8 @@ pub enum Command {
         #[arg(value_name = "FILES", required = true)]
         inputs: Vec<PathBuf>,
     },
+    /// 检查并安装新版本（图形界面会在后台自动更新，无需手动执行）
+    Update,
     /// 启动图形界面
     Gui,
 }
@@ -155,6 +157,24 @@ fn localize(cmd: clap::Command) -> clap::Command {
         })
 }
 
+fn self_update() -> anyhow::Result<()> {
+    use crate::update::{self, Outcome};
+    let config = update::Config::from_env().map_err(|reason| anyhow::anyhow!("{reason}"))?;
+    println!("当前版本 {}，正在检查更新…", update::CURRENT_VERSION);
+    match update::prepare(&config)? {
+        Outcome::UpToDate => println!("已是最新版本"),
+        Outcome::Skipped(reason) => println!("无法自动更新：{reason}"),
+        Outcome::Manual(m) => println!(
+            "有新版本 {}，但无法自动更新：{}\n请用包管理器更新，或从 {} 重新下载",
+            m.version,
+            m.reason,
+            update::RELEASES_URL
+        ),
+        Outcome::Available(available) => println!("已更新到 {}", available.stage()?.install()?),
+    }
+    Ok(())
+}
+
 fn files_or_cwd(inputs: Vec<PathBuf>, formats: &[Format], recursive: bool) -> anyhow::Result<Vec<PathBuf>> {
     if !inputs.is_empty() {
         return Ok(inputs);
@@ -189,6 +209,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             }
             jobs::rescale(&inputs, from, to)
         }
+        Some(Command::Update) => return self_update(),
         Some(Command::Gui) => unreachable!("GUI 模式在 main 中处理"),
         None => {
             let args = cli.adjust;

@@ -5,11 +5,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, Window, div, px};
+use gpui_kit::{App, Context, Entity, Window, div, px};
 use subtitle_core::Format;
 use subtitle_core::convert::DEFAULT_TEMPLATE;
 
 use super::selection::FileSelection;
+use super::state::ConvertState;
 use super::{action_button, dir_section, notify_error, page, section};
 use crate::jobs;
 
@@ -32,6 +33,27 @@ impl ConvertPage {
         }
     }
 
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    pub fn snapshot(&self, cx: &App) -> ConvertState {
+        ConvertState {
+            dir: self.dir.clone(),
+            selection: self.files.state(),
+            template: self.template.read(cx).value().to_string(),
+        }
+    }
+
+    /// 恢复自动更新重启前的状态（目录已在创建时设置）。
+    pub fn restore(&mut self, state: &ConvertState, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.restore(&state.selection);
+        let template = state.template.clone();
+        self.template
+            .update(cx, |input, cx| input.set_value(template, window, cx));
+        cx.notify();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.files.set_files(super::scan(&self.dir, &[Format::Srt]));
         cx.notify();
@@ -44,6 +66,9 @@ impl ConvertPage {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if super::restarting(window, cx) {
+            return;
+        }
         if self.files.is_empty() {
             return notify_error("当前目录中没有找到 SRT 文件", window, cx);
         }

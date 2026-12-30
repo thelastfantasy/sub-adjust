@@ -4,11 +4,12 @@ use super::controls::{Checkbox, Radio, RadioGroup};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, Window, div};
+use gpui_kit::{App, Context, Entity, Window, div};
 use subtitle_core::Shift;
 use subtitle_core::filter::Layers;
 
 use super::selection::FileSelection;
+use super::state::AdjustState;
 use super::{action_button, dir_section, field, notify_error, page, section};
 use crate::jobs;
 
@@ -40,6 +41,33 @@ impl AdjustPage {
             skip_comments: false,
             running: false,
         }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    pub fn snapshot(&self, cx: &App) -> AdjustState {
+        AdjustState {
+            dir: self.dir.clone(),
+            selection: self.files.state(),
+            offset: self.offset.read(cx).value().to_string(),
+            advance: self.advance,
+            layers: self.layers.read(cx).value().to_string(),
+            styles: self.styles.read(cx).value().to_string(),
+            skip_comments: self.skip_comments,
+        }
+    }
+
+    /// 恢复自动更新重启前的状态（目录已在创建时设置）。
+    pub fn restore(&mut self, state: &AdjustState, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.restore(&state.selection);
+        self.advance = state.advance;
+        self.skip_comments = state.skip_comments;
+        super::set_input(&self.offset, &state.offset, window, cx);
+        super::set_input(&self.layers, &state.layers, window, cx);
+        super::set_input(&self.styles, &state.styles, window, cx);
+        cx.notify();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -79,6 +107,9 @@ impl AdjustPage {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if super::restarting(window, cx) {
+            return;
+        }
         let Some(offset) = self.offset_secs(cx) else {
             return notify_error("时间偏移量必须是数字（整数或小数）", window, cx);
         };

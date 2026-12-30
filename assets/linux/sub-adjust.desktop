@@ -10,4 +10,5 @@ Exec=sub-adjust
 Icon=sub-adjust
 Terminal=false
 Categories=AudioVideo;Video;Utility;
+StartupWMClass=sub-adjust
 Keywords=subtitle;srt;ass;ssa;字幕;
