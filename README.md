@@ -55,7 +55,7 @@
 - 正在处理文件时不能更新，处理完成后「立即更新」才可以点。更新失败时会恢复为原来的版本，可以在提醒中重试。
 
 - 适用于：Windows 解压版、macOS 的 `.app`、Linux 的 AppImage 与 tar.gz 解压版（需要对程序所在文件夹有写入权限）。AppImage 放在哪里都可以（包括 AppImageLauncher 的 `~/Applications`）；解压版的程序改过名字时不更新，改回 `sub-adjust`（Windows 为 `sub-adjust.exe`）即可。
-- 不适用于：装在 Program Files、通过 scoop 或 deb 安装、直接在 dmg 里运行的程序，这些情况下不会做任何事。
+- 不适用于：装在 Program Files、通过 scoop 或 deb 安装、直接在 dmg 里运行的程序，以及程序所在文件夹没有写入权限的情况。这时同样会检查新版本，提醒中只说明「请用包管理器更新或重新下载」（可以点「前往下载」打开下载页面），不提供「立即更新」，也不会下载更新包。
 - 下载源依次为 jsDelivr、GitHub、公共 GitHub 加速代理，并会使用系统代理设置。版本信息带有 Ed25519 签名，更新包按其中记录的 SHA-256 校验，任何一项不符都不会安装。
 - 命令行版不会自动更新，可以手动执行 `sub-adjust update`（Windows 为 `sub-adjust-cli update`）。
 - 设置环境变量 `SUB_ADJUST_NO_UPDATE=1` 可以关闭自动更新。更新日志在缓存目录的 `sub-adjust/update.log` 中（Windows：`%LOCALAPPDATA%`，macOS：`~/Library/Caches`，Linux：`~/.cache`）。

@@ -164,6 +164,12 @@ fn self_update() -> anyhow::Result<()> {
     match update::prepare(&config)? {
         Outcome::UpToDate => println!("已是最新版本"),
         Outcome::Skipped(reason) => println!("无法自动更新：{reason}"),
+        Outcome::Manual(m) => println!(
+            "有新版本 {}，但无法自动更新：{}\n请用包管理器更新，或从 {} 重新下载",
+            m.version,
+            m.reason,
+            update::RELEASES_URL
+        ),
         Outcome::Available(available) => println!("已更新到 {}", available.stage()?.install()?),
     }
     Ok(())

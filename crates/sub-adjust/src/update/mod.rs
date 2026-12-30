@@ -23,6 +23,8 @@ use anyhow::{Context as _, bail};
 pub use install::Kind;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// 不能一键更新时引导用户去下载的页面。
+pub const RELEASES_URL: &str = "https://github.com/thelastfantasy/sub-adjust/releases/latest";
 /// 新进程启动成功后写入这个环境变量指定的文件，通知旧进程退出。
 const HANDSHAKE_ENV: &str = "SUB_ADJUST_UPDATE_HANDSHAKE";
 /// 重启时用来恢复界面状态的文件。
@@ -101,9 +103,20 @@ pub fn log(message: &str) {
 
 pub enum Outcome {
     UpToDate,
-    /// 当前安装方式不支持自动更新，或上次更新到该版本失败。
+    /// 上次更新到该版本失败，或新版本没有当前平台的更新包。
     Skipped(String),
     Available(Available),
+    /// 有新版本，但当前安装方式不能一键更新（deb 等安装目录、目录不可写、程序改过名），需要用户自己更新。
+    Manual(Manual),
+}
+
+/// 需要用户用包管理器或重新下载来安装的新版本。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manual {
+    pub version: String,
+    pub notes: String,
+    /// 不能一键更新的原因。
+    pub reason: String,
 }
 
 /// 已下载并校验、等待用户确认的更新。此时只有缓存目录中多了更新包。
@@ -160,15 +173,25 @@ pub struct Ready {
 
 /// 检查并下载更新（阻塞，需在后台线程中调用）。不会改动安装位置的文件。
 pub fn prepare(config: &Config) -> anyhow::Result<Outcome> {
-    let kind = match install::detect(&config.install, install::is_writable) {
-        Ok(kind) => kind,
-        Err(reason) => return Ok(Outcome::Skipped(reason)),
-    };
-    kind.cleanup();
+    let detected = install::detect(&config.install, install::is_writable);
+    if let Ok(kind) = &detected {
+        kind.cleanup();
+    }
     let manifest = net::fetch_manifest(&config.sources, &config.public_key)?;
     if !manifest::is_newer(&manifest.version, CURRENT_VERSION) {
         return Ok(Outcome::UpToDate);
     }
+    // 不能一键更新时仍然告诉用户有新版本，由用户自己更新
+    let kind = match detected {
+        Ok(kind) => kind,
+        Err(reason) => {
+            return Ok(Outcome::Manual(Manual {
+                version: manifest.version,
+                notes: manifest.notes,
+                reason,
+            }));
+        }
+    };
     if failed_version(&config.cache_dir).as_deref() == Some(manifest.version.as_str()) {
         return Ok(Outcome::Skipped(format!(
             "上次更新到 {} 失败，等待下一个版本",
@@ -403,6 +426,47 @@ mod tests {
         };
         assert_eq!(available.stage().unwrap().install().unwrap(), "9.9.9");
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn installed_copies_are_told_about_new_versions_without_downloading() {
+        let root = std::env::temp_dir().join(format!("sub-adjust-manual-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let key = manifest::tests::keypair();
+        let json = serde_json::to_vec(&serde_json::json!({
+            "version": "9.9.9",
+            "notes": "说明",
+            "packages": { "linux-x86_64": { "file": "x.tar.gz", "size": 1, "sha256": "00" } },
+        }))
+        .unwrap();
+        let (addr, hits) = net::tests::serve(vec![
+            (
+                format!("/{}", manifest::SIGNATURE_FILE),
+                manifest::tests::sign(&key, &json),
+            ),
+            (format!("/{}", manifest::MANIFEST_FILE), json),
+        ]);
+        let config = Config {
+            sources: net::Sources::Custom(addr),
+            public_key: ring::signature::KeyPair::public_key(&key).as_ref().to_vec(),
+            cache_dir: root.join("cache"),
+            install: install::Env {
+                os: "linux",
+                arch: "x86_64",
+                exe: Some(PathBuf::from("/usr/bin/sub-adjust")),
+                appimage: None,
+            },
+        };
+        let Outcome::Manual(manual) = prepare(&config).unwrap() else {
+            panic!("deb 安装的程序应提示有新版本");
+        };
+        assert_eq!(manual.version, "9.9.9");
+        assert_eq!(manual.notes, "说明");
+        assert!(manual.reason.contains("/usr/bin"), "{}", manual.reason);
+        // 只取了版本信息与签名，没有下载更新包
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(!root.join("cache/update").exists());
         let _ = std::fs::remove_dir_all(root);
     }
 

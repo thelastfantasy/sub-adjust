@@ -15,7 +15,7 @@ use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
 
 use super::version_footer::{Notice, Tone};
 use super::{MainView, RESTARTING, blocking, state};
-use crate::update::{self, Available, Outcome};
+use crate::update::{self, Available, Manual, Outcome};
 
 /// 更新的状态。
 #[derive(Debug, Default)]
@@ -28,6 +28,8 @@ pub(super) enum Status {
     Installing { update: Available },
     /// 替换或启动新版本失败（旧版本已恢复），可以重试。
     Failed { update: Available, error: String },
+    /// 有新版本，但当前安装方式（deb 等）不能一键更新，只提示用户自己更新。
+    Manual { update: Manual, dismissed: bool },
 }
 
 /// 侧边栏中的提醒。
@@ -57,10 +59,27 @@ impl Status {
         }
     }
 
+    /// 发现了需要用户自己更新的新版本。同一版本保留用户"稍后"的选择。
+    pub(super) fn offer_manual(&mut self, update: Manual) {
+        if let Status::Manual { update: current, .. } = self
+            && current.version == update.version
+        {
+            return;
+        }
+        *self = Status::Manual {
+            update,
+            dismissed: false,
+        };
+    }
+
     /// 用户点了"稍后"。
     pub(super) fn dismiss(&mut self) {
         *self = match std::mem::take(self) {
             Status::Available { update, .. } | Status::Failed { update, .. } => Status::Available {
+                update,
+                dismissed: true,
+            },
+            Status::Manual { update, .. } => Status::Manual {
                 update,
                 dismissed: true,
             },
@@ -70,8 +89,9 @@ impl Status {
 
     pub(super) fn badge(&self) -> Option<Badge> {
         match self {
-            Status::Available { dismissed: true, .. } | Status::Idle => None,
+            Status::Available { dismissed: true, .. } | Status::Manual { dismissed: true, .. } | Status::Idle => None,
             Status::Available { update, .. } => Some(Badge::Available(update.version.clone())),
+            Status::Manual { update, .. } => Some(Badge::Available(update.version.clone())),
             Status::Installing { .. } => Some(Badge::Installing),
             Status::Failed { .. } => Some(Badge::Failed),
         }
@@ -104,7 +124,7 @@ impl Status {
 
     fn update(&self) -> Option<&Available> {
         match self {
-            Status::Idle => None,
+            Status::Idle | Status::Manual { .. } => None,
             Status::Available { update, .. } | Status::Installing { update } | Status::Failed { update, .. } => {
                 Some(update)
             }
@@ -130,6 +150,16 @@ pub(super) fn start(window: &mut Window, cx: &mut Context<MainView>) {
                     Some(Ok(Outcome::Available(available))) => {
                         let _ = this.update(cx, |view, cx| {
                             view.update.offer(available);
+                            cx.notify();
+                        });
+                    }
+                    Some(Ok(Outcome::Manual(manual))) => {
+                        update::log(&format!(
+                            "有新版本 {}，但不能一键更新：{}",
+                            manual.version, manual.reason
+                        ));
+                        let _ = this.update(cx, |view, cx| {
+                            view.update.offer_manual(manual);
                             cx.notify();
                         });
                     }
@@ -193,6 +223,9 @@ fn notes_view(id: &'static str, notes: &str, max_h: f32, cx: &App) -> AnyElement
 
 /// 新版本详情：更新内容 + "稍后" / "立即更新"。内容随状态实时刷新（例如处理完字幕后按钮变为可用）。
 fn open_dialog(view: Entity<MainView>, window: &mut Window, cx: &mut App) {
+    if let Status::Manual { update, .. } = &view.read(cx).update {
+        return open_manual_dialog(view.clone(), update.clone(), window, cx);
+    }
     window.open_dialog(cx, move |dialog, _, cx| {
         let main = view.read(cx);
         let busy = main.busy(cx);
@@ -253,6 +286,57 @@ fn open_dialog(view: Entity<MainView>, window: &mut Window, cx: &mut App) {
                             .on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
                                 install_view.update(cx, |view, cx| install(view, window, cx));
+                            }),
+                    ),
+            )
+    });
+}
+
+/// 不能一键更新的新版本：更新内容 + 原因 + "稍后" / "前往下载"，没有"立即更新"。
+fn open_manual_dialog(view: Entity<MainView>, update: Manual, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let muted = cx.theme().muted_foreground;
+        let later_view = view.clone();
+        dialog
+            .title(format!("新版本 {}", update.version))
+            .w(px(560.))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(format!("当前版本 {}", update::CURRENT_VERSION)),
+                    )
+                    .child(notes_view("manual-update-notes", &update.notes, 280., cx))
+                    .child(div().text_sm().child(
+                        "当前的安装方式不能一键更新，请用包管理器更新（例如 sudo apt upgrade），或重新下载新版本。",
+                    ))
+                    .child(div().text_xs().text_color(muted).child(update.reason.clone())),
+            )
+            .footer(
+                DialogFooter::new()
+                    .gap_2()
+                    .child(
+                        Button::new("manual-update-later")
+                            .outline()
+                            .label("稍后")
+                            .on_click(move |_, window, cx| {
+                                later_view.update(cx, |view, cx| {
+                                    view.update.dismiss();
+                                    cx.notify();
+                                });
+                                window.close_dialog(cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("manual-update-download")
+                            .primary()
+                            .label("前往下载")
+                            .on_click(|_, window, cx| {
+                                cx.open_url(update::RELEASES_URL);
+                                window.close_dialog(cx);
                             }),
                     ),
             )
@@ -370,6 +454,29 @@ mod tests {
         status.offer(available("9.9.9"));
         assert_eq!(status.badge(), None, "同一版本不再提醒");
         status.offer(available("9.9.10"));
+        assert_eq!(status.badge(), Some(Badge::Available("9.9.10".into())));
+    }
+
+    fn manual(version: &str) -> Manual {
+        Manual {
+            version: version.into(),
+            notes: String::new(),
+            reason: "/usr/bin 是安装目录".into(),
+        }
+    }
+
+    #[test]
+    fn manual_update_shows_badge_but_never_installs() {
+        let mut status = Status::default();
+        status.offer_manual(manual("9.9.9"));
+        assert_eq!(status.badge(), Some(Badge::Available("9.9.9".into())));
+        assert!(status.begin_install().is_none(), "不能一键更新时不进入安装");
+        assert!(matches!(status, Status::Manual { .. }));
+        status.dismiss();
+        assert_eq!(status.badge(), None);
+        status.offer_manual(manual("9.9.9"));
+        assert_eq!(status.badge(), None, "同一版本不再提醒");
+        status.offer_manual(manual("9.9.10"));
         assert_eq!(status.badge(), Some(Badge::Available("9.9.10".into())));
     }
 
