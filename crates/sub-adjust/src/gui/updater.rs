@@ -11,7 +11,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
+use gpui_kit::{AnyElement, App, AsyncWindowContext, Context, Entity, SharedString, WeakEntity, Window, div, px};
 
 use super::version_footer::{Notice, Tone};
 use super::{MainView, RESTARTING, blocking, history, state};
@@ -87,6 +87,13 @@ impl Status {
         };
     }
 
+    /// 用户手动检查到新版本：即使之前点过"稍后"，也重新在侧边栏提醒。
+    fn undismiss(&mut self) {
+        if let Status::Available { dismissed, .. } | Status::Manual { dismissed, .. } = self {
+            *dismissed = false;
+        }
+    }
+
     pub(super) fn badge(&self) -> Option<Badge> {
         match self {
             Status::Available { dismissed: true, .. } | Status::Manual { dismissed: true, .. } | Status::Idle => None,
@@ -132,6 +139,11 @@ impl Status {
     }
 }
 
+/// 启动后多久第一次检查。
+const FIRST_CHECK: Duration = Duration::from_secs(10);
+/// 之后每隔多久检查一次。
+const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+
 /// 后台检查：启动 10 秒后检查一次，之后每 6 小时一次。发现新版本只下载并显示提醒，不安装。
 pub(super) fn start(window: &mut Window, cx: &mut Context<MainView>) {
     let config = match update::Config::from_env() {
@@ -139,44 +151,159 @@ pub(super) fn start(window: &mut Window, cx: &mut Context<MainView>) {
         Err(reason) => return log::info!("不检查更新：{reason}"),
     };
     cx.spawn_in(window, async move |this, cx| {
-        cx.background_executor().timer(Duration::from_secs(10)).await;
-        loop {
-            let Ok(installing) = this.update(cx, |view, _| view.update.is_installing()) else {
-                return;
-            };
-            if !installing {
-                let cfg = config.clone();
-                match blocking(cx, move || update::prepare(&cfg)).await {
-                    Some(Ok(Outcome::Available(available))) => {
-                        let _ = this.update(cx, |view, cx| {
-                            view.update.offer(available);
-                            cx.notify();
-                        });
-                    }
-                    Some(Ok(Outcome::Manual(manual))) => {
-                        update::log(&format!(
-                            "有新版本 {}，但不能一键更新：{}",
-                            manual.version, manual.reason
-                        ));
-                        let _ = this.update(cx, |view, cx| {
-                            view.update.offer_manual(manual);
-                            cx.notify();
-                        });
-                    }
-                    Some(Ok(Outcome::UpToDate)) => update::log("已是最新版本"),
-                    Some(Ok(Outcome::Skipped(reason))) => {
-                        update::log(&format!("不自动更新：{reason}"));
-                        return;
-                    }
-                    // 网络不通等情况不打扰用户，下次检查时再试
-                    Some(Err(e)) => update::log(&format!("检查更新失败：{e:#}")),
-                    None => update::log("更新线程异常退出"),
-                }
-            }
-            cx.background_executor().timer(Duration::from_secs(6 * 3600)).await;
+        cx.background_executor().timer(FIRST_CHECK).await;
+        // 窗口关闭，或者不应再自动检查（例如上次更新到最新版失败）时停止
+        while let Some(true) = check_once(&this, cx, &config, false).await {
+            cx.background_executor().timer(CHECK_INTERVAL).await;
         }
     })
     .detach();
+}
+
+/// 更新历史对话框中的"检查更新"：立即检查一次，流程与后台定时检查相同（发现新版本只下载、不安装）。
+pub(super) fn check_now(view: Entity<MainView>, window: &mut Window, cx: &mut App) {
+    let config = match update::Config::from_env() {
+        Ok(config) => config,
+        Err(reason) => {
+            view.update(cx, |view, cx| {
+                view.check.begin(true);
+                view.check.finish(CheckResult::Failed(reason));
+                cx.notify();
+            });
+            return;
+        }
+    };
+    view.update(cx, |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
+            check_once(&this, cx, &config, true).await;
+        })
+        .detach();
+    });
+}
+
+/// 检查一次并更新状态，后台定时检查与"检查更新"按钮共用；同一时间只有一个检查在进行。
+/// 返回 `None` 表示窗口已关闭；`Some(false)` 表示不应继续定时检查。
+async fn check_once(
+    this: &WeakEntity<MainView>,
+    cx: &mut AsyncWindowContext,
+    config: &update::Config,
+    manual: bool,
+) -> Option<bool> {
+    let started = this
+        .update(cx, |view, cx| {
+            if view.update.is_installing() {
+                return false;
+            }
+            let started = view.check.begin(manual);
+            cx.notify();
+            started
+        })
+        .ok()?;
+    if !started {
+        return Some(true);
+    }
+    let cfg = config.clone();
+    let outcome = blocking(cx, move || update::prepare(&cfg)).await;
+    this.update(cx, |view, cx| {
+        let (result, keep) = apply_outcome(&mut view.update, outcome, manual);
+        view.check.finish(result);
+        cx.notify();
+        keep
+    })
+    .ok()
+}
+
+/// 把一次检查的结果记到更新状态里，返回给"检查更新"显示的结果，以及是否继续定时检查。
+fn apply_outcome(status: &mut Status, outcome: Option<anyhow::Result<Outcome>>, manual: bool) -> (CheckResult, bool) {
+    match outcome {
+        Some(Ok(Outcome::Available(available))) => {
+            status.offer(available);
+            if manual {
+                status.undismiss();
+            }
+            (CheckResult::Found, true)
+        }
+        Some(Ok(Outcome::Manual(manual_update))) => {
+            update::log(&format!(
+                "有新版本 {}，但不能一键更新：{}",
+                manual_update.version, manual_update.reason
+            ));
+            status.offer_manual(manual_update);
+            if manual {
+                status.undismiss();
+            }
+            (CheckResult::Found, true)
+        }
+        Some(Ok(Outcome::UpToDate)) => {
+            update::log("已是最新版本");
+            (CheckResult::UpToDate, true)
+        }
+        Some(Ok(Outcome::Skipped(reason))) => {
+            update::log(&format!("不自动更新：{reason}"));
+            (CheckResult::Unavailable(reason), false)
+        }
+        // 网络不通等情况：后台检查不打扰用户，下次再试；手动检查时显示原因
+        Some(Err(e)) => {
+            update::log(&format!("检查更新失败：{e:#}"));
+            (CheckResult::Failed(format!("{e:#}")), true)
+        }
+        None => {
+            update::log("更新线程异常退出");
+            (CheckResult::Failed("更新线程异常退出".to_owned()), true)
+        }
+    }
+}
+
+/// "检查更新"的结果，显示在更新历史对话框中。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) enum CheckResult {
+    #[default]
+    None,
+    Checking,
+    UpToDate,
+    /// 发现了新版本，详情见 [`Status`]。
+    Found,
+    /// 有新版本但这次不能更新（例如上次更新到这个版本失败、没有当前平台的更新包）。
+    Unavailable(String),
+    Failed(String),
+}
+
+/// 检查的进行状态。后台定时检查不改变显示的结果，除非用户正在等这次检查。
+#[derive(Debug, Default)]
+pub(super) struct Check {
+    running: bool,
+    /// 用户点了"检查更新"，在等结果。
+    waiting: bool,
+    result: CheckResult,
+}
+
+impl Check {
+    /// 开始一次检查，返回是否需要真的去检查：已有检查在进行时不重复，手动请求等那次检查的结果。
+    fn begin(&mut self, manual: bool) -> bool {
+        if manual {
+            self.waiting = true;
+            self.result = CheckResult::Checking;
+        }
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    fn finish(&mut self, result: CheckResult) {
+        self.running = false;
+        if std::mem::take(&mut self.waiting) {
+            self.result = result;
+        }
+    }
+
+    /// 重新打开更新历史时不再显示上次的结果（正在检查时保留）。
+    pub(super) fn reset(&mut self) {
+        if !self.waiting {
+            self.result = CheckResult::None;
+        }
+    }
+
+    pub(super) fn result(&self) -> &CheckResult {
+        &self.result
+    }
 }
 
 /// 侧边栏底部的提示卡片，没有可提示的状态时为 `None`。
@@ -237,7 +364,7 @@ fn notes_view(id: &'static str, notes: &str, max_h: f32, cx: &App) -> AnyElement
 }
 
 /// 新版本详情：更新内容 + "稍后" / "立即更新"。内容随状态实时刷新（例如处理完字幕后按钮变为可用）。
-fn open_dialog(view: Entity<MainView>, window: &mut Window, cx: &mut App) {
+pub(super) fn open_dialog(view: Entity<MainView>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let main = view.read(cx);
         let busy = main.busy(cx);
@@ -305,7 +432,7 @@ fn open_dialog(view: Entity<MainView>, window: &mut Window, cx: &mut App) {
 }
 
 /// 不能一键更新的新版本：更新内容 + 原因 + "稍后" / "前往下载"，没有"立即更新"。
-fn open_manual_dialog(view: Entity<MainView>, update: Manual, window: &mut Window, cx: &mut App) {
+pub(super) fn open_manual_dialog(view: Entity<MainView>, update: Manual, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let muted = cx.theme().muted_foreground;
         let later_view = view.clone();
@@ -356,7 +483,7 @@ fn open_manual_dialog(view: Entity<MainView>, update: Manual, window: &mut Windo
 }
 
 /// 替换文件并重启。新版本正常打开后本进程退出；失败时旧文件已恢复，提醒中可以重试。
-fn install(view: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) {
+pub(super) fn install(view: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) {
     if view.busy(cx) {
         return;
     }
@@ -403,6 +530,7 @@ fn install(view: &mut MainView, window: &mut Window, cx: &mut Context<MainView>)
 /// 更新后的新窗口：提示"已更新到 x.y.z"，点击打开更新历史并定位到这一版；几秒后自动消失。
 /// 更新历史里没有这一版时（不应出现），改为显示更新包附带的更新内容。
 pub(super) fn notify_updated(notes: String, window: &mut Window, cx: &mut Context<MainView>) {
+    let view = cx.entity();
     cx.spawn_in(window, async move |_, cx| {
         cx.background_executor().timer(Duration::from_millis(500)).await;
         let _ = cx.update(|window, cx| {
@@ -415,7 +543,7 @@ pub(super) fn notify_updated(notes: String, window: &mut Window, cx: &mut Contex
             })
             .title(title);
             if in_history {
-                note = note.on_click(|_, window, cx| history::open(window, cx));
+                note = note.on_click(move |_, window, cx| history::open(view.clone(), window, cx));
             } else if !notes.trim().is_empty() {
                 note = note.on_click(move |_, window, cx| show_notes(notes.clone(), window, cx));
             }
@@ -513,6 +641,72 @@ mod tests {
         assert_eq!(status.begin_install().unwrap().version, "9.9.9");
         status.install_failed("again".into());
         status.dismiss();
+        assert_eq!(status.badge(), None);
+    }
+    #[test]
+    fn manual_check_shows_each_result() {
+        let mut check = Check::default();
+        assert!(check.begin(true));
+        assert_eq!(check.result(), &CheckResult::Checking);
+        check.finish(CheckResult::UpToDate);
+        assert_eq!(check.result(), &CheckResult::UpToDate);
+        check.reset();
+        assert_eq!(check.result(), &CheckResult::None, "reset clears result");
+
+        assert!(check.begin(true));
+        check.finish(CheckResult::Failed("offline".into()));
+        assert_eq!(check.result(), &CheckResult::Failed("offline".into()));
+        assert!(check.begin(true), "retry after failure");
+        assert_eq!(check.result(), &CheckResult::Checking);
+    }
+
+    #[test]
+    fn checks_never_run_twice_and_background_stays_quiet() {
+        let mut check = Check::default();
+        assert!(check.begin(false), "后台检查");
+        assert_eq!(check.result(), &CheckResult::None, "background check is silent");
+        assert!(!check.begin(true), "manual check joins the running one");
+        assert_eq!(check.result(), &CheckResult::Checking);
+        check.reset();
+        assert_eq!(check.result(), &CheckResult::Checking, "still checking after reopen");
+        check.finish(CheckResult::UpToDate);
+        assert_eq!(check.result(), &CheckResult::UpToDate, "waiting user sees result");
+
+        check.reset();
+        assert!(check.begin(false));
+        check.finish(CheckResult::Failed("x".into()));
+        assert_eq!(check.result(), &CheckResult::None, "background failure is silent");
+    }
+
+    #[test]
+    fn check_outcome_never_installs() {
+        let mut status = Status::default();
+        let (result, keep) = apply_outcome(&mut status, Some(Ok(Outcome::Available(available("9.9.9")))), true);
+        assert_eq!((result, keep), (CheckResult::Found, true));
+        assert_eq!(status.badge(), Some(Badge::Available("9.9.9".into())));
+        assert!(!status.is_installing(), "check never installs");
+
+        // 点过"稍后"的版本：后台检查不再提醒，手动检查到时重新提醒
+        status.dismiss();
+        apply_outcome(&mut status, Some(Ok(Outcome::Available(available("9.9.9")))), false);
+        assert_eq!(status.badge(), None);
+        apply_outcome(&mut status, Some(Ok(Outcome::Available(available("9.9.9")))), true);
+        assert_eq!(status.badge(), Some(Badge::Available("9.9.9".into())));
+
+        let mut status = Status::default();
+        assert_eq!(
+            apply_outcome(&mut status, Some(Ok(Outcome::UpToDate)), true),
+            (CheckResult::UpToDate, true)
+        );
+        assert_eq!(
+            apply_outcome(&mut status, Some(Err(anyhow::anyhow!("timeout"))), true),
+            (CheckResult::Failed("timeout".into()), true)
+        );
+        assert_eq!(
+            apply_outcome(&mut status, Some(Ok(Outcome::Skipped("no package".into()))), false),
+            (CheckResult::Unavailable("no package".into()), false),
+            "stop background checks"
+        );
         assert_eq!(status.badge(), None);
     }
 }

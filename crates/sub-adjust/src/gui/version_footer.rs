@@ -9,9 +9,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, SharedString, Window, div, px};
+use gpui_kit::{App, Entity, SharedString, Window, div, px};
 
-use super::{ISSUES_URL, history, show_cli_help};
+use super::{ISSUES_URL, MainView, history, show_cli_help};
 
 /// 提示的语气，决定圆点与边框的颜色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +121,7 @@ impl Notice {
 }
 
 /// 侧边栏底部：提示卡片（有时）、命令行帮助、反馈问题、版本号（点击打开更新历史）。
-pub(super) fn footer(notice: Option<Notice>, cx: &App) -> impl IntoElement {
+pub(super) fn footer(notice: Option<Notice>, view: Entity<MainView>, cx: &App) -> impl IntoElement {
     v_flex()
         .w_full()
         .gap_2()
@@ -154,7 +154,7 @@ pub(super) fn footer(notice: Option<Notice>, cx: &App) -> impl IntoElement {
                     .text_color(cx.theme().muted_foreground)
                     .label(concat!("sub-adjust v", env!("CARGO_PKG_VERSION")))
                     .tooltip("查看更新历史")
-                    .on_click(|_, window, cx| history::open(window, cx)),
+                    .on_click(move |_, window, cx| history::open(view.clone(), window, cx)),
             ),
         )
 }
