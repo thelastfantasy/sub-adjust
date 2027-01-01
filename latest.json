@@ -1,0 +1,48 @@
+{
+  "fonts": {
+    "NotoSansCJKsc-Regular": {
+      "file": "fonts/NotoSansCJKsc-Regular.otf",
+      "sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+      "size": 16437364
+    }
+  },
+  "notes": "## 修复\n\n- **帧率转换的「选择文件」只显示字幕文件**：打开的文件选择框默认只列出 ASS / SSA / SRT 字幕（.ass、.srt、.ssa），视频、图片等其他文件不再混在里面；扩展名是大写的字幕（如 `EP01.ASS`）也能识别。Windows 和 Linux 可以在文件类型下拉框里切换到「所有文件」。",
+  "packages": {
+    "linux-aarch64": {
+      "file": "sub-adjust_v2.5.1_update_linux-aarch64.tar.gz",
+      "sha256": "43df10394457d21f9a7bf9272b70b05a0ec9de3ce335f587cd0f29462d3010d5",
+      "size": 17277100
+    },
+    "linux-aarch64-appimage": {
+      "file": "sub-adjust_v2.5.1_update_linux-aarch64-appimage.tar.gz",
+      "sha256": "4cf835283bc8ba6124fd9c7c9faa8d02ca475414af7be3219ebff134f0f8a12c",
+      "size": 16356923
+    },
+    "linux-x86_64": {
+      "file": "sub-adjust_v2.5.1_update_linux-x86_64.tar.gz",
+      "sha256": "c8d76ea6aeba529b091cf2bf71228470b1f18528f3fe126d59a68e7a1ab6ec22",
+      "size": 18072674
+    },
+    "linux-x86_64-appimage": {
+      "file": "sub-adjust_v2.5.1_update_linux-x86_64-appimage.tar.gz",
+      "sha256": "c70057c1441e205a8aaba58cef3e79d6563797819e834813e7dacf9ad82c8311",
+      "size": 17091477
+    },
+    "macos-aarch64": {
+      "file": "sub-adjust_v2.5.1_update_macos-aarch64.tar.gz",
+      "sha256": "c36fcd7360296d584bb7960adacff5f66a57e1a41f9e2f5289b85baa60fd17c3",
+      "size": 10138901
+    },
+    "macos-x86_64": {
+      "file": "sub-adjust_v2.5.1_update_macos-x86_64.tar.gz",
+      "sha256": "99fb454daa61a4e81af10c29c3e6d4fca60df5ce7ef34ddc481e210fdad4e213",
+      "size": 10957615
+    },
+    "windows-x64": {
+      "file": "sub-adjust_v2.5.1_update_windows-x64.tar.gz",
+      "sha256": "9b097ca44a514e3719b476704e654221ad93b55d653a2fc0dd58dc2382261cdd",
+      "size": 14063940
+    }
+  },
+  "version": "2.5.1"
+}
