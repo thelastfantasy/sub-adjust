@@ -3,7 +3,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, PathPromptOptions, Window, div, px};
+use gpui_kit::{App, Context, Entity, Window, div, px};
 
 use super::selection::FileSelection;
 use super::state::FpsState;
@@ -54,15 +54,10 @@ impl FpsPage {
         cx.notify();
     }
 
-    fn pick_files(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("选择需要转换的字幕文件".into()),
-        });
+    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = super::picker::pick_subtitles("选择需要转换的字幕文件", window);
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
+            if let Some(paths) = picked.await {
                 let _ = this.update(cx, |this, cx| {
                     // 追加到列表（去重），可多次选择
                     this.files.add(
@@ -183,7 +178,7 @@ impl Render for FpsPage {
                                     .small()
                                     .icon(Icon::new(IconName::Files))
                                     .label("选择文件")
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
                             )
                             .when(!self.files.is_empty(), |row| {
                                 row.child(Button::new("clear-files").ghost().small().label("清空").on_click(

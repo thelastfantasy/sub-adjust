@@ -11,6 +11,7 @@ mod fps;
 mod graphics;
 mod help;
 mod history;
+mod picker;
 mod selection;
 mod state;
 mod updater;
